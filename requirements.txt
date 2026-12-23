@@ -1,0 +1,11 @@
+# Runtime dependencies (all open source)
+ezdxf>=1.1          # DXF/DWG reading and flattening
+shapely>=2.0        # offset / boolean geometry for toolpaths
+numpy>=1.23         # height-field milling simulation
+matplotlib>=3.6     # 2D canvas + 3D preview
+Pillow>=10          # render toolbar icons (no external font asset required)
+
+# Development / packaging (install separately, see README)
+# pytest>=7
+# ruff>=0.4
+# pyinstaller>=6

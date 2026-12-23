@@ -94,7 +94,7 @@ ruff check .
 
 Nét hở khi chọn OUT/IN/POCKET bị cảnh báo và tự chuyển thành ON.
 
-Chia lượt Z theo chiều dương: `step_down, 2*step_down, ..., total_depth` (lượt cuối đúng chiều sâu). Thứ tự các nét dùng **nearest-neighbor toàn cục**: từ Home đang cài đặt (hoặc điểm đầu thực tế đã Set), luôn chọn nét chưa cắt gần dao nhất; contour kín được xoay và nét hở được đảo để bắt đầu từ đầu gần nhất. Các pass cùng `group_id` trong một hình được cắt liên tiếp: **không nhấc Z** dù các cạnh nằm xa nhau trong cùng hình, chỉ `G0 Zsafe` khi sang hình/group khác. Đầu chương trình dùng `G43 H..` **không kèm Z**; dao giữ Z khi đi từ HOME tới điểm G54 và chỉ hạ Z tại điểm cắt. Tab **Gia công** có card **VÀO / RA DAO**: bật Lead-in/Lead-out và chỉnh chiều dài (mm) để dao đi vào/ra thẳng theo hướng nét, tránh vết lõm đầu cắt; chỉ áp đầu/cuối chuỗi nét hở cùng hình. Các tùy chọn nâng cao: ramp, tab giữ chi tiết, cắt thô + cắt tinh, xuất G2/G3 (I,J tương đối) thay vì nói đoạn thẳng.
+Chia lượt Z theo chiều dương: `step_down, 2*step_down, ..., total_depth` (lượt cuối đúng chiều sâu). Thứ tự các nét dùng **nearest-neighbor toàn cục**: từ Home đang cài đặt (hoặc điểm đầu thực tế đã Set), luôn chọn nét chưa cắt gần dao nhất; contour kín được xoay và nét hở được đảo để bắt đầu từ đầu gần nhất. Các pass cùng `group_id` trong một hình được cắt liên tiếp: **không nhấc Z** dù các cạnh nằm xa nhau trong cùng hình, chỉ `G0 Zsafe` khi sang hình/group khác. Đầu chương trình dùng `G43 H..` **không kèm Z**; dao giữ Z khi đi từ HOME tới điểm G54 và chỉ hạ Z tại điểm cắt. Tab **Gia công** có card **VÀO / RA DAO** (mặc định **tắt**, tự bật khi cần) với chiều dài mm: lead chạy ở **Z cắt** và cắt luôn phần ngoài phôi, nên không làm đổi kích thước chi tiết nhưng tổng đường cắt tăng thêm lead-in + lead-out. Ví dụ line 7 mm + lead 3/3: dao cắt `-3..10` (13 mm), phần `-3..0` và `7..10` nằm ngoài phôi. Chỉ áp đầu/cuối chuỗi nét hở cùng hình và chỉ ở lượt Z cuối. Các tùy chọn nâng cao: ramp, tab giữ chi tiết, cắt thô + cắt tinh, xuất G2/G3 (I,J tương đối) thay vì nói đoạn thẳng.
 
 ## Định dạng G-code
 
@@ -137,7 +137,7 @@ scripts/make_samples.py     tạo lại file mẫu
 ## Test
 
 ```bash
-pytest -q     # 151 tests, gồm golden file, timeline mô phỏng, renderer 3D và round-trip parse .nc
+pytest -q     # 153 tests, gồm golden file, timeline mô phỏng, renderer 3D và round-trip parse .nc
 ruff check .
 ```
 
