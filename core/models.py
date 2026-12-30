@@ -88,6 +88,7 @@ class Params:
     machine_y: float = 0.0
     translate_x: float = 0.0
     translate_y: float = 0.0
+    use_anchor: bool = False
     use_start_offset: bool = False
     start_x: float = 0.0
     start_y: float = 0.0
@@ -102,6 +103,7 @@ class Params:
     climb: bool = True
     pocket_outside_in: bool = False
     ramp: bool = False
+    drill_peck: bool = False
     ramp_angle: float = 3.0
     lead_in: bool = False
     lead_length: float = 3.0
@@ -178,6 +180,28 @@ class Params:
 
 
 @dataclass
+class Group:
+    """Nhóm hình được chọn trên canvas, dùng để căn riêng vào điểm cố định."""
+
+    ids: List[int] = field(default_factory=list)
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize for project files."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Group":
+        """Deserialize from a project file."""
+        return cls(
+            ids=[int(i) for i in data.get("ids", [])],
+            offset_x=float(data.get("offset_x", 0.0)),
+            offset_y=float(data.get("offset_y", 0.0)),
+        )
+
+
+@dataclass
 class Project:
     """Complete saved project (drawing, operations, parameters and source path)."""
 
@@ -192,6 +216,7 @@ class Project:
     created_labels: Dict[str, str] = field(default_factory=dict)
     show_toolpath: bool = True
     show_limits: bool = True
+    groups: List[Group] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the whole project as JSON-compatible data."""
@@ -207,6 +232,7 @@ class Project:
             "created_labels": {str(k): str(v) for k, v in self.created_labels.items()},
             "show_toolpath": bool(self.show_toolpath),
             "show_limits": bool(self.show_limits),
+            "groups": [g.to_dict() for g in self.groups],
         }
 
     @classmethod
@@ -228,4 +254,5 @@ class Project:
             },
             show_toolpath=bool(data.get("show_toolpath", True)),
             show_limits=bool(data.get("show_limits", True)),
+            groups=[Group.from_dict(g) for g in data.get("groups", [])],
         )

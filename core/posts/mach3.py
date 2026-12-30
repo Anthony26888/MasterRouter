@@ -9,7 +9,7 @@ from typing import List, Optional, Sequence
 
 from ..machine_state import get_home
 from ..models import Params, Point
-from ..toolpath import Pass, ToolpathPlan, z_levels
+from ..toolpath import GAAP_CHAIN_TOL, Pass, ToolpathPlan, z_levels
 
 
 def num(value: float) -> str:
@@ -128,7 +128,15 @@ class Mach3Post:
         ]
         first_open = open_indices[0] if open_indices else -1
         last_open = open_indices[-1] if open_indices else -1
-        for index, pass_ in enumerate(passes):
+        index = 0
+        while index < len(passes):
+            pass_ = passes[index]
+            chain: List[Pass] = [pass_]
+            while (index + len(chain) < len(passes)
+                   and self._chainable(passes[index + len(chain) - 1],
+                                       passes[index + len(chain)])):
+                chain.append(passes[index + len(chain)])
+            index += len(chain)
             same_group = (
                 previous_group is not None
                 and pass_.group_id is not None
@@ -136,26 +144,80 @@ class Mach3Post:
             )
             approach = previous_end is None or not same_group
             lead_in = bool(
-                self.p.lead_in and index == first_open and not pass_.closed
+                self.p.lead_in and index - len(chain) == first_open and not pass_.closed
             )
             lead_out = bool(
-                self.p.lead_out and index == last_open and not pass_.closed
+                self.p.lead_out and index - 1 == last_open and not pass_.closed
             )
-            if pass_.kind == "DRILL":
+            if len(chain) > 1 and all(self._chainable(a, b)
+                                      for a, b in zip(chain, chain[1:])):
+                self._cut_chain(chain, approach, previous_z)
+                previous_end = chain[-1].ring[-1]
+            elif pass_.kind == "DRILL":
                 self._drill(pass_, approach, previous_z)
+                previous_end = pass_.ring[-1]
             elif pass_.kind == "CUT":
                 self._cut_once(pass_, approach, previous_z, lead_in, lead_out)
+                previous_end = pass_.ring[-1]
             elif pass_.arc and self.p.curve_mode == "arc":
                 self._cut_arc(pass_, approach, previous_z)
+                previous_end = pass_.ring[-1]
             else:
                 self._cut(pass_, approach, previous_z, lead_in, lead_out)
-            previous_end = pass_.ring[-1]
+                previous_end = pass_.ring[-1]
             previous_group = pass_.group_id
             final_z = (pass_.depth if pass_.depth is not None else self.p.total_depth)
             previous_z = abs(float(final_z))
         self._footer()
         sep = "\r\n" if self.p.crlf else "\n"
         return sep.join(self.w.lines) + sep
+
+    @staticmethod
+    def _chainable(first: Pass, second: Pass) -> bool:
+        """Hai nét hở cùng group/kind, đầu sau khớp đuôi trước trong ngưỡng 0.05mm."""
+        return (
+            not first.closed and not second.closed
+            and not first.arc and not second.arc
+            and first.kind == second.kind
+            and first.kind in ("ON", "CUT")
+            and first.group_id is not None
+            and first.group_id == second.group_id
+            and first.depth == second.depth
+            and first.feed == second.feed
+            and math.dist(first.ring[-1], second.ring[0]) <= GAAP_CHAIN_TOL
+        )
+
+    def _cut_chain(self, chain: List[Pass], approach: bool, current_z: float) -> None:
+        """Phay liên tục nhiều cạnh cùng hình, không nhấc dao giữa các cạnh.
+
+        Kiểu CUT hạ một lần đúng tổng sâu rồi chạy hết chuỗi một lượt. Kiểu
+        ON chia nhiều lượt Z theo ``step_down``, mỗi lượt chạy hết chuỗi.
+        """
+        start = chain[0].ring[0]
+        previous = self._move_to_start(
+            start, approach, self.clear if current_z is None else current_z
+        )
+        cut_feed = (
+            chain[0].feed if chain[0].feed is not None else self.p.feed
+        )
+        if chain[0].kind == "CUT":
+            depth = (chain[0].depth if chain[0].depth is not None
+                     else self.p.total_depth)
+            self.w.move(1, z=abs(depth), f=self.p.plunge_feed)
+            for pass_ in chain:
+                for point in pass_.ring[1:]:
+                    self.w.move(1, x=point[0], y=point[1], f=cut_feed)
+            return
+        levels = self._levels(chain[0])
+        for z in levels:
+            if self.p.ramp:
+                self._ramp_entry(chain[0].ring, previous, z, self.p.plunge_feed)
+            else:
+                self.w.move(1, z=z, f=self.p.plunge_feed)
+            previous = z
+            for pass_ in chain:
+                for point in pass_.ring[1:]:
+                    self.w.move(1, x=point[0], y=point[1], f=cut_feed)
 
     def _header(self, first_x: float, first_y: float) -> None:
         p = self.p
@@ -170,10 +232,19 @@ class Mach3Post:
         if p.material:
             self.w.line(f"(MATERIAL - {ascii_text(p.material)})")
         self.w.line("(Z0 = MAT TREN PHOI - Z+ LA CHIEU SUA XUONG)")
-        if getattr(p, "use_start_offset", False):
+        if getattr(p, "use_start_offset", False) and not getattr(p, "use_anchor", False):
             self.w.line(
                 f"(START X{num(p.start_x)} Y{num(p.start_y)} "
                 f"ANCHOR X{num(p.anchor_x)} Y{num(p.anchor_y)})"
+            )
+        if getattr(p, "use_anchor", False):
+            from ..coordinates import get_anchor
+
+            anchor = get_anchor()
+            self.w.line(
+                f"(ANCHOR G X{num(anchor.x)} Y{num(anchor.y)} "
+                f"CORNER {anchor.corner} "
+                f"OFFSET X{num(p.translate_x)} Y{num(p.translate_y)})"
             )
         self.w.line(f"( T{tool} | FLAT END MILL - {num(p.tool_dia).rstrip('.')} | H{tool} )")
         self.w.line("G21")
@@ -225,7 +296,11 @@ class Mach3Post:
     def _drill(self, pass_: Pass, approach: bool = True,
                current_z: Optional[float] = None) -> None:
         cx, cy = pass_.ring[0]
-        levels = self._levels(pass_)
+        depth = pass_.depth if pass_.depth is not None else self.p.total_depth
+        if getattr(self.p, "drill_peck", False):
+            levels = self._levels(pass_)
+        else:
+            levels = [abs(float(depth))]
         self._move_to_start((cx, cy), approach,
                             self.clear if current_z is None else current_z)
         for z in levels:

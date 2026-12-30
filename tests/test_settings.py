@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import settings as settings_module
-from core.coordinates import get_work_limits, reset_coordinates
+from core.coordinates import get_anchor, get_work_limits, reset_coordinates
 from core.machine_state import get_home, set_home
 from core.models import Operation, Params
 from core.posts.mach3 import Mach3Post
@@ -45,3 +45,28 @@ def test_mach3_footer_uses_runtime_home():
         assert "G28 X-88. Y12." in text
     finally:
         set_home(*original)
+
+
+def test_anchor_settings_roundtrip(tmp_path: Path, monkeypatch):
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(settings_module, "settings_path", lambda: path)
+    values = dict(settings_module.DEFAULT_SETTINGS)
+    values.update({
+        "anchor_x": -42.5, "anchor_y": 8.25, "anchor_corner": "TR",
+        "anchor_visible": False, "anchor_snap_tol": 2.0, "anchor_size_px": 8.0,
+    })
+    settings_module.save_settings(values)
+    loaded = settings_module.load_settings()
+    assert loaded["anchor_corner"] == "TR"
+    assert loaded["anchor_visible"] is False
+    try:
+        settings_module.apply_settings(loaded)
+        anchor = get_anchor()
+        assert (anchor.x, anchor.y) == (-42.5, 8.25)
+        assert anchor.corner == "TR"
+        assert anchor.visible is False
+        assert anchor.snap_tol == 2.0
+        assert anchor.size_px == 8.0
+        assert settings_module.current_settings()["anchor_corner"] == "TR"
+    finally:
+        reset_coordinates()

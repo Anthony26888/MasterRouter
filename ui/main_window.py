@@ -3,23 +3,33 @@
 from __future__ import annotations
 
 import logging
+import math
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
 from core.coordinates import (
+    anchor_offset,
+    bbox_corner,
     center_entities_in_work_area,
+    get_anchor,
     get_work_limits,
+    group_anchor_offset,
     suggest_rotation,
     work_area_bounds,
 )
 from core.dxf_loader import load_drawing
 from core.gcode import GenerateResult, generate, write_program
 from core.gcode_parser import parse_text
-from core.geometry import explode_entity, rotate_entities, translate_entities
+from core.geometry import (
+    bounding_box,
+    explode_entity,
+    rotate_entities,
+    translate_entities,
+)
 from core.machine_state import get_home
-from core.models import Entity, Operation, Params, Project
+from core.models import Entity, Group, Operation, Params, Project
 from core.presets import load_presets, machine_defaults
 from core.project_io import open_project, save_project
 from core.selection import toggle_selected
@@ -335,6 +345,13 @@ class MainWindow:
         self._build_canvas_bar(right)
         canvas_card = create_card(right, padding=2)
         canvas_card.pack(fill="both", expand=True)
+        self.anchor_status_var = tk.StringVar(value="Chưa dùng điểm cố định (ốc eto)")
+        status_bar = ttk.Frame(right, style="TFrame")
+        status_bar.pack(fill="x", pady=(4, 0))
+        ttk.Label(
+            status_bar, textvariable=self.anchor_status_var,
+            style="Muted.TLabel", anchor="w",
+        ).pack(fill="x")
         self.canvas = DrawingCanvas(canvas_card)
         self.canvas.show_toolpath = self.show_toolpath.get()
         self.canvas.current_op = self.current_kind
@@ -344,6 +361,8 @@ class MainWindow:
         self.canvas.on_pick_segment = self._on_pick_segment
         self.canvas.on_move_entities = self._move_entities
         self.canvas.on_start_point_moved = self._on_start_point_moved
+        self.canvas.on_drag_drawing = self._on_drag_drawing
+        self.canvas.on_group_changed = self._on_group_changed
         self.canvas.movable_ids = set(self.created_ids)
         tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._on_tab_changed()
@@ -401,6 +420,44 @@ class MainWindow:
         )
         self.pan_btn.pack(side="left", padx=2)
 
+        ttk.Separator(bar, orient="vertical").pack(
+            side="left", fill="y", padx=8, pady=3
+        )
+        self.drag_drawing_btn = icon_button(
+            bar, self._icon("rotate", 17, "accent"), self.toggle_drag_drawing_mode,
+            "Kéo toàn bộ bản vẽ sao cho góc bao chạm điểm cố định (ốc eto)",
+            style="Toolbar.TButton", text="Kéo bản vẽ", compound="left",
+        )
+        self.drag_drawing_btn.pack(side="left", padx=2)
+        self.group_mode_btn = icon_button(
+            bar, self._icon("layers", 17, "accent"), self.toggle_group_mode,
+            "Bật chế độ kéo khung chọn nhóm hình (Shift+kéo để cộng thêm)",
+            style="Toolbar.TButton", text="Chọn nhóm", compound="left",
+        )
+        self.group_mode_btn.pack(side="left", padx=2)
+        self.clear_group_btn = icon_button(
+            bar, self._icon("clear", 17, "danger"), self.clear_active_group,
+            "Xoá nhóm đang chọn và đưa các hình về vị trí trước khi căn",
+            style="Secondary.TButton", text="Bỏ chọn nhóm", compound="left",
+        )
+        self.clear_group_btn.configure(state="disabled")
+        self.clear_group_btn.pack(side="left", padx=2)
+        icon_button(
+            bar, self._icon("target", 17, "ink"), self.snap_group_to_anchor,
+            "Đưa nhóm hình đang chọn vào đúng điểm G",
+            style="Toolbar.TButton", text="Căn nhóm vào G", compound="left",
+        ).pack(side="left", padx=2)
+        icon_button(
+            bar, self._icon("target", 17, "ink"), self.snap_drawing_to_anchor,
+            "Căn góc bao bản vẽ vào đúng điểm cố định",
+            style="Toolbar.TButton", text="Căn vào G", compound="left",
+        ).pack(side="left", padx=2)
+        icon_button(
+            bar, self._icon("reset", 17, "muted"), self.clear_anchor_offset,
+            "Bỏ định vị, đưa bản vẽ về toạ độ gốc",
+            style="Toolbar.TButton", text="Bỏ neo", compound="left",
+        ).pack(side="left", padx=2)
+
         self.cancel_mode_btn = icon_button(
             bar, self._icon("close", 14, "danger"), self.cancel_canvas_mode,
             "Thoát chế độ đang bật (Esc)",
@@ -455,7 +512,7 @@ class MainWindow:
             shape_card,
             text="Chọn hình rồi click lên bản vẽ: hộp nhập kích thước (mm) hiện tại vị trí đặt. "
                  "Giữ chuột trái trên hình đã tạo để kéo; nét đứt và số mm hiện khoảng cách "
-                 "tới khung hoặc hình gần nhất.",
+                 "tới mép các nét lân cận và tới 4 cạnh khung làm việc.",
             style="SurfaceMuted.TLabel",
             justify="left",
             wraplength=330,
@@ -557,12 +614,192 @@ class MainWindow:
         self.canvas.set_pan_mode(next_pan)
         self._sync_canvas_mode_ui()
 
+    # ----------------------------------------------------------------- anchor placement
+
+    def toggle_drag_drawing_mode(self) -> None:
+        """Bật/tắt chế độ kéo toàn bộ bản vẽ vào điểm cố định."""
+        if self.canvas is None:
+            return
+        next_mode = not self.canvas.drag_drawing_mode
+        if next_mode:
+            self.active_shape_tool = None
+            self._refresh_shape_buttons()
+        self.canvas.set_drag_drawing_mode(next_mode)
+        self._sync_canvas_mode_ui()
+
+    def toggle_group_mode(self) -> None:
+        """Bật/tắt chế độ kéo khung chọn nhóm hình trên canvas chính."""
+        if self.canvas is None:
+            return
+        next_mode = not self.canvas.group_mode
+        if next_mode:
+            self.active_shape_tool = None
+            self._refresh_shape_buttons()
+        self.canvas.set_group_mode(next_mode)
+        self._sync_canvas_mode_ui()
+
+    def snap_group_to_anchor(self) -> None:
+        """Đưa nhóm hình đang chọn vào đúng điểm cố định (ốc eto)."""
+        if self.canvas is None:
+            return
+        group = self.canvas.active_group_obj()
+        if group is None or not group.ids:
+            messagebox.showinfo(
+                "Chưa có nhóm",
+                "Bật nút 'Chọn nhóm' rồi kéo khung bao quanh các hình cần căn.",
+            )
+            return
+        bbox = self.canvas.group_bbox(group)
+        if bbox == (0.0, 0.0, 0.0, 0.0):
+            messagebox.showinfo("Chưa có nhóm", "Nhóm không còn hình nào hợp lệ.")
+            return
+        dx, dy = group_anchor_offset(bbox)
+        group.offset_x += dx
+        group.offset_y += dy
+        self.result = None
+        self.canvas.set_group_mode(False)
+        self._sync_canvas_mode_ui()
+        self.canvas.update_entities(self.entities, preserve_view=True)
+        if self.show_toolpath.get() and self.operations:
+            self.preview_now()
+        anchor = get_anchor()
+        self.anchor_status_var.set(
+            f"Đã căn nhóm {self.canvas.active_group + 1} "
+            f"({len(group.ids)} hình) vào G ({anchor.corner}) · "
+            f"Δ ({dx:+.2f}, {dy:+.2f}) · đã ẩn viền nhóm"
+        )
+        self._update_status()
+
+    def clear_groups(self) -> None:
+        """Xoá mọi nhóm đã tạo (hoàn vị trí tất cả nhóm)."""
+        if self.canvas is None:
+            return
+        self.canvas.clear_groups()
+        self.result = None
+        if self.show_toolpath.get() and self.operations:
+            self.preview_now()
+        self.anchor_status_var.set("Chưa dùng điểm cố định (ốc eto)")
+        self._update_status()
+
+    def clear_active_group(self) -> None:
+        """Xoá nhóm đang chọn, đưa hình trong nhóm về vị trí trước khi căn."""
+        if self.canvas is None or not self.canvas.clear_active_group():
+            messagebox.showinfo("Chưa có nhóm", "Chưa có nhóm hình nào đang chọn.")
+            return
+        self.result = None
+        if self.show_toolpath.get() and self.operations:
+            self.preview_now()
+        group = self.canvas.active_group_obj()
+        if group is None:
+            self.anchor_status_var.set("Chưa dùng điểm cố định (ốc eto)")
+        else:
+            self.anchor_status_var.set(
+                f"Đã bỏ nhóm trước · nhóm hiện tại: {len(group.ids)} hình "
+                f"Δ ({group.offset_x:+.2f}, {group.offset_y:+.2f})"
+            )
+        self._update_status()
+
+    def _on_group_changed(self) -> None:
+        """Nhóm vừa được chọn/đổi: cập nhật nút, preview và trạng thái."""
+        self.result = None
+        if self.clear_group_btn is not None:
+            has_group = bool(self.canvas and self.canvas.active_group_obj())
+            self.clear_group_btn.configure(
+                state="normal" if has_group else "disabled"
+            )
+        if self.show_toolpath.get() and self.operations:
+            self.preview_now()
+        group = self.canvas.active_group_obj() if self.canvas else None
+        if group is not None and group.ids:
+            self.anchor_status_var.set(
+                f"Nhóm {self.canvas.active_group + 1}: {len(group.ids)} hình · "
+                f"Δ ({group.offset_x:+.2f}, {group.offset_y:+.2f})"
+            )
+        else:
+            self.anchor_status_var.set("Chưa dùng điểm cố định (ốc eto)")
+        self._update_status()
+
+    def _anchor_bbox(self) -> Optional[tuple[float, float, float, float]]:
+        if not self.entities:
+            return None
+        return bounding_box(p for e in self.entities for p in e.points)
+
+    def snap_drawing_to_anchor(self) -> None:
+        """Căn góc bao bản vẽ vào đúng điểm cố định (ốc eto)."""
+        bbox = self._anchor_bbox()
+        if bbox is None:
+            messagebox.showinfo("Chưa có bản vẽ", "Hãy mở bản vẽ DXF trước.")
+            return
+        dx, dy = anchor_offset(bbox)
+        self._apply_anchor_offset(dx, dy)
+        self._update_anchor_status(snapped=True, distance=0.0)
+
+    def clear_anchor_offset(self) -> None:
+        """Bỏ định vị: bản vẽ về toạ độ gốc, tắt cờ dùng điểm neo."""
+        self._apply_anchor_offset(0.0, 0.0, use_anchor=False)
+        self._update_anchor_status(snapped=False, distance=0.0, active=False)
+
+    def _on_drag_drawing(self, dx: float, dy: float) -> None:
+        """Canvas thả bản vẽ ở offset mới (đã tính snap vào điểm neo)."""
+        self._apply_anchor_offset(dx, dy)
+        bbox = self._anchor_bbox()
+        distance = 0.0
+        snapped = False
+        if bbox is not None:
+            corner = bbox_corner(bbox, get_anchor().corner)
+            anchor = get_anchor()
+            distance = math.hypot(corner[0] + dx - anchor.x, corner[1] + dy - anchor.y)
+            snapped = distance <= 1e-6
+        self._update_anchor_status(snapped=snapped, distance=distance)
+
+    def _apply_anchor_offset(
+        self, dx: float, dy: float, use_anchor: bool = True
+    ) -> None:
+        """Đồng bộ offset định vị giữa canvas, thông số, toolpath và mô phỏng."""
+        if self.canvas is not None:
+            self.canvas.set_display_offset(dx, dy)
+        self.params_panel.vars["translate_x"].set(f"{dx:.3f}")
+        self.params_panel.vars["translate_y"].set(f"{dy:.3f}")
+        self.params_panel._manual.discard("translate_x")
+        self.params_panel._manual.discard("translate_y")
+        self.params_panel.flags["use_anchor"].set(bool(use_anchor))
+        if use_anchor:
+            self.params_panel.flags["use_start_offset"].set(False)
+        self.result = None
+        if self.show_toolpath.get() and self.entities and self.operations:
+            self.preview_now()
+        self._update_status()
+
+    def _update_anchor_status(
+        self, snapped: bool, distance: float, active: bool = True
+    ) -> None:
+        """Cập nhật dòng trạng thái định vị dưới canvas."""
+        if not hasattr(self, "anchor_status_var"):
+            return
+        if not active:
+            self.anchor_status_var.set("Chưa dùng điểm cố định (ốc eto)")
+            return
+        anchor = get_anchor()
+        if snapped:
+            self.anchor_status_var.set(
+                f"Đã khớp điểm G ({anchor.corner}) · "
+                f"G X{anchor.x:g} Y{anchor.y:g} · Δ "
+                f"{self.params_panel.vars['translate_x'].get()}, "
+                f"{self.params_panel.vars['translate_y'].get()}"
+            )
+        else:
+            self.anchor_status_var.set(
+                f"Điểm G ({anchor.corner}) chưa khớp: còn {distance:.1f} mm"
+            )
+
     def cancel_canvas_mode(self) -> None:
         self.active_shape_tool = None
         if self.canvas is not None:
             self.canvas.cancel_move()
             self.canvas.set_placement_mode(None)
             self.canvas.set_pan_mode(False)
+            self.canvas.set_drag_drawing_mode(False)
+            self.canvas.set_group_mode(False)
         self._refresh_shape_buttons()
         self._sync_canvas_mode_ui()
 
@@ -584,10 +821,22 @@ class MainWindow:
 
     def _sync_canvas_mode_ui(self) -> None:
         pan_on = bool(self.canvas and self.canvas.pan_mode)
+        drag_on = bool(self.canvas and self.canvas.drag_drawing_mode)
+        group_on = bool(self.canvas and self.canvas.group_mode)
         if self.pan_btn is not None:
             self.pan_btn.configure(
                 style="ToggleOn.TButton" if pan_on else "Toolbar.TButton",
                 image=self._icon("pan", 17, "accent" if pan_on else "muted"),
+            )
+        if self.drag_drawing_btn is not None:
+            self.drag_drawing_btn.configure(
+                style="ToggleOn.TButton" if drag_on else "Toolbar.TButton",
+                image=self._icon("rotate", 17, "accent" if drag_on else "ink"),
+            )
+        if self.group_mode_btn is not None:
+            self.group_mode_btn.configure(
+                style="ToggleOn.TButton" if group_on else "Toolbar.TButton",
+                image=self._icon("layers", 17, "accent" if group_on else "ink"),
             )
         if self.active_shape_tool:
             title, _ = SHAPE_META[self.active_shape_tool]
@@ -596,6 +845,14 @@ class MainWindow:
                 self.cancel_mode_btn.pack(side="right", padx=(6, 0))
         elif pan_on:
             self.canvas_mode_var.set("Kéo xem: giữ chuột trái để di chuyển")
+            if self.cancel_mode_btn is not None:
+                self.cancel_mode_btn.pack(side="right", padx=(6, 0))
+        elif drag_on:
+            self.canvas_mode_var.set("Kéo bản vẽ vào điểm G (góc bao)")
+            if self.cancel_mode_btn is not None:
+                self.cancel_mode_btn.pack(side="right", padx=(6, 0))
+        elif group_on:
+            self.canvas_mode_var.set("Chọn nhóm: kéo khung quanh các hình (Shift+kéo để cộng)")
             if self.cancel_mode_btn is not None:
                 self.cancel_mode_btn.pack(side="right", padx=(6, 0))
         else:
@@ -688,6 +945,7 @@ class MainWindow:
         if not remove_ids:
             return
         self.entities = [e for e in self.entities if e.id not in remove_ids]
+        self.canvas.remove_group_entities(sorted(remove_ids))
         for eid in remove_ids:
             self.operations.pop(eid, None)
             self.created_labels.pop(eid, None)
@@ -966,7 +1224,10 @@ class MainWindow:
             return None
         if ignore_offset:
             params.use_start_offset = False
-        result = generate(self.entities, self.operations, params)
+        result = generate(
+            self.entities, self.operations, params,
+            entity_offsets=self.canvas.group_offsets(),
+        )
         if not result.plan.passes:
             return None
         return result.plan.passes[0].ring[0]
@@ -978,7 +1239,10 @@ class MainWindow:
         except ValueError:
             return None
         params.use_start_offset = False
-        result = generate(self.entities, self.operations, params)
+        result = generate(
+            self.entities, self.operations, params,
+            entity_offsets=self.canvas.group_offsets(),
+        )
         if not result.plan.passes:
             return None
         dx, dy = self.canvas.display_offset
@@ -993,6 +1257,7 @@ class MainWindow:
         except ValueError:
             return
         if params.use_start_offset:
+            self.params_panel.flags["use_anchor"].set(False)
             dx = params.start_x - params.anchor_x
             dy = params.start_y - params.anchor_y
             self.canvas.set_display_offset(dx, dy)
@@ -1095,6 +1360,7 @@ class MainWindow:
             messagebox.showinfo("Chưa có bản vẽ", "Hãy mở bản vẽ DXF trước.")
             return
         angle = 90 if "90" in self.rotate_var.get() else 0
+        anchor_was_on = bool(self.params_panel.flags["use_anchor"].get())
         self.entities = center_entities_in_work_area(
             rotate_entities(self.entities, angle)
         )
@@ -1103,16 +1369,23 @@ class MainWindow:
         self.params_panel._manual.discard("translate_x")
         self.params_panel._manual.discard("translate_y")
         self.params_panel.flags["use_start_offset"].set(False)
-        self.canvas.set_display_offset(0.0, 0.0)
+        self.params_panel.flags["use_anchor"].set(False)
         self.canvas.set_start_point(None, None)
         self.offset_status_var.set("Chưa set điểm đầu thực tế")
         self.result = None
+        self.canvas.clear_groups()
         self.canvas.set_entities(self.entities)
         for entity_id, kind in self.operations.items():
             if any(entity.id == entity_id for entity in self.entities):
                 self.canvas._selection[entity_id] = kind
         self.canvas.refresh_colors()
         self.canvas._auto_scale()
+        if anchor_was_on:
+            bbox = self._anchor_bbox()
+            if bbox is not None:
+                dx, dy = anchor_offset(bbox)
+                self._apply_anchor_offset(dx, dy)
+                self._update_anchor_status(snapped=True, distance=0.0)
         self._params_changed()
         self._update_status()
         if self.show_toolpath.get():
@@ -1180,15 +1453,24 @@ class MainWindow:
         self.created_labels = {}
         self.source_path = filename
         self.result = None
+        anchor_was_on = bool(self.params_panel.flags["use_anchor"].get())
         self.cancel_canvas_mode()
+        self.canvas.clear_groups()
         self.canvas.set_entities(self.entities)
         self.canvas.current_op = self.current_kind
         self.canvas.show_toolpath = self.show_toolpath.get()
         self.canvas.movable_ids = set(self.created_ids)
         self.params_panel.flags["use_start_offset"].set(False)
+        self.params_panel.flags["use_anchor"].set(False)
         self.canvas.set_display_offset(0.0, 0.0)
         self.canvas.set_start_point(None, None)
         self.offset_status_var.set("Chưa set điểm đầu thực tế")
+        if anchor_was_on:
+            bbox = self._anchor_bbox()
+            if bbox is not None:
+                dx, dy = anchor_offset(bbox)
+                self._apply_anchor_offset(dx, dy)
+                self._update_anchor_status(snapped=True, distance=0.0)
         self._refresh_layers_dropdown(prefer=self.entities[0].layer if self.entities else None)
         self._refresh_created_list()
         self.root.title(f"Master Router - {Path(filename).name}")
@@ -1239,6 +1521,9 @@ class MainWindow:
                 else:
                     rebuilt.append(item)
             self.entities = rebuilt
+            self.canvas.replace_group_entity(
+                entity_id, [segment.id for segment in segments]
+            )
             self.operations.pop(entity_id, None)
             if entity_id in self.created_ids:
                 index = self.created_ids.index(entity_id)
@@ -1334,7 +1619,10 @@ class MainWindow:
             messagebox.showerror("Lỗi thông số", str(exc))
             return None
         self.params = params
-        result = generate(self.entities, self.operations, params)
+        result = generate(
+            self.entities, self.operations, params,
+            entity_offsets=self.canvas.group_offsets(),
+        )
         self.result = result
         warnings = result.warnings
         if params.machine_x > 0 or params.machine_y > 0:
@@ -1364,6 +1652,25 @@ class MainWindow:
                     f"Toolpath vượt vùng làm việc (X {limits.x_min:g}..{limits.x_max:g}, "
                     f"Y {limits.y_min:g}..{limits.y_max:g}): " + "; ".join(soft)
                 )
+        if params.use_anchor:
+            anchor = get_anchor()
+            if not (
+                get_work_limits().x_min - 1e-6 <= anchor.x <= get_work_limits().x_max + 1e-6
+                and get_work_limits().y_min - 1e-6 <= anchor.y <= get_work_limits().y_max + 1e-6
+            ):
+                warnings.append(
+                    f"Điểm cố định G ({anchor.x:g}, {anchor.y:g}) nằm ngoài khung làm việc."
+                )
+            bbox = self._anchor_bbox()
+            if bbox is not None:
+                dx, dy = params.translate_x, params.translate_y
+                shifted = (bbox[0] + dx, bbox[1] + dy, bbox[2] + dx, bbox[3] + dy)
+                corner = bbox_corner(shifted, anchor.corner)
+                dist = math.hypot(corner[0] - anchor.x, corner[1] - anchor.y)
+                if dist > anchor.snap_tol:
+                    warnings.append(
+                        f"Góc bao ({anchor.corner}) chưa khớp điểm G: lệch {dist:.2f} mm."
+                    )
         if warnings:
             unique_warnings = list(dict.fromkeys(warnings))
             messagebox.showwarning("Cảnh báo", "\n".join(unique_warnings))
@@ -1392,7 +1699,10 @@ class MainWindow:
             params = self.params_panel.collect()
         except ValueError:
             return
-        result = generate(self.entities, self.operations, params)
+        result = generate(
+            self.entities, self.operations, params,
+            entity_offsets=self.canvas.group_offsets(),
+        )
         self.result = result
         self.canvas.set_toolpath_visible(True)
         self.canvas.clear_preview()
@@ -1480,6 +1790,15 @@ class MainWindow:
             created_labels={str(k): v for k, v in self.created_labels.items()},
             show_toolpath=self.show_toolpath.get(),
             show_limits=self.show_limits.get(),
+            groups=[
+                Group(
+                    ids=[int(i) for i in group.ids],
+                    offset_x=float(group.offset_x),
+                    offset_y=float(group.offset_y),
+                )
+                for group in self.canvas.groups
+                if group.ids
+            ],
         )
         try:
             save_project(filename, project)
@@ -1539,7 +1858,43 @@ class MainWindow:
         self.canvas.show_limits = self.show_limits.get()
         self._toggle_toolpath()
         self._toggle_limits()
-        self._apply_start_offset()
+        self.canvas.set_groups(project.groups)
+        if self.clear_group_btn is not None:
+            self.clear_group_btn.configure(
+                state="normal" if self.canvas.active_group_obj() else "disabled"
+            )
+        if project.groups:
+            last = len(project.groups) - 1
+            self.canvas.set_active_group(last)
+            group = self.canvas.active_group_obj()
+            if group is not None:
+                self.anchor_status_var.set(
+                    f"Đã nạp {len(project.groups)} nhóm · "
+                    f"nhóm {last + 1}: {len(group.ids)} hình, "
+                    f"Δ ({group.offset_x:+.2f}, {group.offset_y:+.2f})"
+                )
+        if project.params.use_anchor:
+            self.canvas.set_display_offset(
+                project.params.translate_x, project.params.translate_y
+            )
+            bbox = self._anchor_bbox()
+            if bbox is not None:
+                corner = bbox_corner(
+                    (
+                        bbox[0] + project.params.translate_x,
+                        bbox[1] + project.params.translate_y,
+                        bbox[2] + project.params.translate_x,
+                        bbox[3] + project.params.translate_y,
+                    ),
+                    get_anchor().corner,
+                )
+                anchor = get_anchor()
+                dist = math.hypot(corner[0] - anchor.x, corner[1] - anchor.y)
+                self._update_anchor_status(
+                    snapped=dist <= anchor.snap_tol, distance=dist
+                )
+        else:
+            self._apply_start_offset()
 
         self._refresh_layers_dropdown(prefer=self.entities[0].layer if self.entities else None)
         self._refresh_created_list()
@@ -1580,7 +1935,27 @@ class MainWindow:
         except ValueError as exc:
             messagebox.showerror("Lỗi thông số", str(exc))
             return
-        Sim3DWindow(self.root, program, params, text=text, entities=self.entities)
+        Sim3DWindow(
+            self.root, program, params, text=text,
+            entities=self._display_entities(params),
+        )
+
+    def _display_entities(self, params) -> list[Entity]:
+        """Entities đã dịch theo offset toàn cục và offset từng nhóm."""
+        if params.use_anchor:
+            dx, dy = float(params.translate_x), float(params.translate_y)
+        else:
+            dx, dy = self.canvas.display_offset
+        offsets = self.canvas.group_offsets()
+        result: List[Entity] = []
+        for entity in self.entities:
+            gx, gy = offsets.get(entity.id, (0.0, 0.0))
+            tx, ty = dx + gx, dy + gy
+            result.append(
+                translate_entities([entity], tx, ty)[0]
+                if abs(tx) > 1e-12 or abs(ty) > 1e-12 else entity
+            )
+        return result
 
     def _simulate_text(self, text: str) -> None:
         if not text:
@@ -1595,7 +1970,10 @@ class MainWindow:
         except ValueError as exc:
             messagebox.showerror("Lỗi thông số", str(exc))
             return
-        Sim3DWindow(self.root, program, params, text=text, entities=self.entities)
+        Sim3DWindow(
+            self.root, program, params, text=text,
+            entities=self._display_entities(params),
+        )
 
     # ----------------------------------------------------------------- help
 
@@ -1608,6 +1986,13 @@ class MainWindow:
         apply_settings(values)
         if self.canvas is not None:
             self.canvas.apply_work_limits()
+            self.canvas.set_anchor()
+        if self.params_panel.flags["use_anchor"].get() and self.entities:
+            bbox = self._anchor_bbox()
+            if bbox is not None:
+                dx, dy = anchor_offset(bbox)
+                self._apply_anchor_offset(dx, dy)
+                self._update_anchor_status(snapped=True, distance=0.0)
         self.result = None
         if self.show_toolpath.get() and self.entities and self.operations:
             self.preview_now()

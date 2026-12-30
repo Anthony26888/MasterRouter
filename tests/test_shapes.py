@@ -50,6 +50,36 @@ def test_make_square_and_rectangle():
     assert bounding_box(rect.points) == (5.0, 10.0, 65.0, 40.0)
 
 
+def test_anchor_modes_for_rectangle_square_triangle():
+    cases = {
+        "center": (-30.0, -20.0, 30.0, 20.0),
+        "bottom_left": (0.0, 0.0, 60.0, 40.0),
+        "top_left": (0.0, -40.0, 60.0, 0.0),
+        "top_right": (-60.0, -40.0, 0.0, 0.0),
+        "bottom_right": (-60.0, 0.0, 0.0, 40.0),
+    }
+    for mode, expected in cases.items():
+        assert bounding_box(
+            make_rectangle(1, (0.0, 0.0), 60.0, 40.0, anchor_mode=mode).points
+        ) == expected
+        h = 40.0 * math.sqrt(3.0) / 2.0
+        tri_box = bounding_box(
+            make_triangle(3, (0.0, 0.0), 40.0, height_mm=h, anchor_mode=mode).points
+        )
+        assert tri_box[2] - tri_box[0] == pytest.approx(40.0)
+        assert tri_box[3] - tri_box[1] == pytest.approx(h)
+
+    assert bounding_box(
+        make_square(2, (0.0, 0.0), 40.0, anchor_mode="top_right").points
+    ) == (-40.0, -40.0, 0.0, 0.0)
+    assert bounding_box(
+        make_triangle(3, (0.0, 0.0), 40.0, height_mm=30.0, anchor_mode="top_left").points
+    ) == (0.0, -30.0, 40.0, 0.0)
+    assert bounding_box(
+        make_triangle(3, (0.0, 0.0), 40.0, height_mm=30.0, anchor_mode="bottom_right").points
+    ) == (-40.0, 0.0, 0.0, 30.0)
+
+
 def test_make_circle_metadata_and_diameter():
     circle = make_circle(4, (-50.0, -60.0), 20.0)
     assert circle.closed is True

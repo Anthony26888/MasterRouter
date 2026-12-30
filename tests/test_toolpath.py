@@ -164,6 +164,21 @@ def test_open_edge_warning_is_explicit():
                "tự chuyển sang ON (phay trên nét)" in w for w in plan.warnings)
 
 
+def test_open_edges_of_same_group_form_continuous_chain():
+    from core.geometry import explode_entity
+    from core.shapes import make_square
+
+    edges = explode_entity(make_square(1, (-100.0, -125.0), 40.0), 10)
+    operations = {e.id: Operation(e.id, "ON") for e in edges}
+    plan = plan_toolpaths(edges, operations, Params())
+    rings = [p.ring for p in plan.passes]
+    assert len(rings) == 4
+    assert math.dist(rings[0][0], (-120.0, -105.0)) < 1e-6
+    for a, b in zip(rings, rings[1:]):
+        assert math.dist(a[-1], b[0]) < 1e-6
+    assert math.dist(rings[-1][-1], rings[0][0]) < 1e-6
+
+
 def test_start_point_on_one_of_three_edges_becomes_first_cut_point():
     from core.geometry import explode_entity
     from core.shapes import make_square

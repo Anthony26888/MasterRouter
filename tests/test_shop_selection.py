@@ -69,7 +69,3 @@ def test_gong_tab_click_selects_each_created_edge():
         assert all(c == pytest.approx(green) for c in selected_colors)
     finally:
         root.destroy()
-
-
-
-

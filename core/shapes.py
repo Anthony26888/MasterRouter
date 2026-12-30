@@ -45,6 +45,22 @@ def make_line(
     )
 
 
+def _corner_origin(
+    anchor: Point, width: float, height: float, anchor_mode: str
+) -> Point:
+    """Trả góc dưới-trái của bbox ứng với góc/điểm neo được chọn."""
+    ax, ay = float(anchor[0]), float(anchor[1])
+    if anchor_mode in ("corner", "bottom_left"):
+        return ax, ay
+    if anchor_mode == "top_left":
+        return ax, ay - height
+    if anchor_mode == "top_right":
+        return ax - width, ay - height
+    if anchor_mode == "bottom_right":
+        return ax - width, ay
+    return ax - width / 2.0, ay - height / 2.0
+
+
 def make_rectangle(
     entity_id: int,
     anchor: Point,
@@ -56,11 +72,7 @@ def make_rectangle(
     """Create a closed axis-aligned rectangle entity (mm)."""
     width = _require_positive(width_mm, "Chiều rộng")
     height = _require_positive(height_mm, "Chiều cao")
-    ax, ay = float(anchor[0]), float(anchor[1])
-    if anchor_mode == "corner":
-        x0, y0 = ax, ay
-    else:
-        x0, y0 = ax - width / 2.0, ay - height / 2.0
+    x0, y0 = _corner_origin(anchor, width, height, anchor_mode)
     x1, y1 = x0 + width, y0 + height
     points: list[Point] = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
     return Entity(
@@ -137,11 +149,16 @@ def make_triangle(
     else:
         height = _require_positive(height_mm, "Chiều cao")
     ax, ay = float(anchor[0]), float(anchor[1])
-    if anchor_mode == "corner":
+    if anchor_mode in ("corner", "bottom_left"):
         x0, y0 = ax, ay
+    elif anchor_mode == "top_left":
+        x0, y0 = ax, ay - height
+    elif anchor_mode == "top_right":
+        x0, y0 = ax - base, ay - height
+    elif anchor_mode == "bottom_right":
+        x0, y0 = ax - base, ay
     else:
-        x0 = ax - base / 2.0
-        y0 = ay - height / 3.0
+        x0, y0 = ax - base / 2.0, ay - height / 3.0
     p0 = (x0, y0)
     p1 = (x0 + base, y0)
     p2 = (x0 + base / 2.0, y0 + height)

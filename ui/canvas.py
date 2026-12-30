@@ -11,12 +11,28 @@ from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 from matplotlib.path import Path
+from shapely.geometry import LineString, Polygon
 
-from core.coordinates import SoftLimits, get_work_limits, work_area_bounds
+from core.coordinates import (
+    SoftLimits,
+    anchor_legs,
+    anchor_snap,
+    bbox_corner,
+    get_anchor,
+    get_work_limits,
+    work_area_bounds,
+)
 from core.geometry import bounding_box
 from core.machine_state import get_home
-from core.measure import measure_guides
-from core.models import Entity
+from core.measure import (
+    GapGuide,
+    closed_polygon_of_points,
+    entity_lines,
+    frame_gaps,
+    gap_guides,
+    measure_guides,
+)
+from core.models import Entity, Group
 from core.selection import toggle_selected
 from ui.theme import PALETTE
 
@@ -31,6 +47,8 @@ COLORS = {
     "POCKET": "#f08c00",
     "DRILL": "#9c36b5",
 }
+GROUP_COLOR = "#f59e0b"
+FRAME_GUIDE_COLOR = "#7c3aed"
 Point = Tuple[float, float]
 
 
@@ -70,9 +88,19 @@ class DrawingCanvas:
         self.on_pick_segment: Optional[Callable[[int, int], None]] = None
         self.on_move_entities: Optional[Callable[[List[int], float, float], None]] = None
         self.on_start_point_moved: Optional[Callable[[float, float], None]] = None
+        self.on_drag_drawing: Optional[Callable[[float, float], None]] = None
+        self.on_group_changed: Optional[Callable[[], None]] = None
         self.movable_ids: set[int] = set()
+        self.groups: List[Group] = []
+        self.active_group: int = -1
+        self.group_mode: bool = False
+        self._group_artists: List = []
         self.draw_only = False
         self._start_drag = False
+        self._drag_pending: Optional[Point] = None
+        self._drag_active = False
+        self._drag_press_px: Optional[Tuple[float, float]] = None
+        self._drag_snap: Optional[Tuple[Tuple[float, float], bool, float]] = None
         self._move_pending: Optional[Point] = None
         self._move_active = False
         self._move_origin: Dict[int, Entity] = {}
@@ -83,6 +111,7 @@ class DrawingCanvas:
         self._hover_movable = False
         self.placement_mode: Optional[str] = None
         self.pan_mode: bool = False
+        self.drag_drawing_mode: bool = False
         self.show_toolpath = False
         self.show_limits = True
         self.work_limits: SoftLimits = get_work_limits()
@@ -91,6 +120,8 @@ class DrawingCanvas:
         self._limits_label = None
         self._home_marker = None
         self._home_label = None
+        self._anchor_lines: List = []
+        self._anchor_label = None
         self._start_marker = None
         self._start_label = None
         self.start_point: Optional[Point] = None
@@ -98,6 +129,7 @@ class DrawingCanvas:
         self._empty_text = None
         self._draw_coord_overlay()
         self._draw_empty_state()
+        self._draw_anchor()
         self._auto_scale()
 
         widget.mpl_connect("pick_event", self._on_pick)
@@ -183,6 +215,55 @@ class DrawingCanvas:
             color="#dc2626", fontsize=8, ha="left", va="bottom", zorder=9,
         )
 
+    def _pixels_to_mm(self, pixels: float) -> float:
+        """Quy đổi pixel màn hình sang mm theo tỉ lệ khung nhìn hiện tại."""
+        span_x = max(1e-9, self.ax.get_xlim()[1] - self.ax.get_xlim()[0])
+        span_y = max(1e-9, self.ax.get_ylim()[1] - self.ax.get_ylim()[0])
+        return max(
+            pixels * span_x / max(1.0, self.ax.bbox.width),
+            pixels * span_y / max(1.0, self.ax.bbox.height),
+        )
+
+    def _draw_anchor(self) -> None:
+        """Vẽ dấu góc vuông nhỏ tại điểm cố định (ốc eto)."""
+        for artist in list(self._anchor_lines):
+            try:
+                artist.remove()
+            except (ValueError, AttributeError):
+                pass
+        if self._anchor_label is not None:
+            try:
+                self._anchor_label.remove()
+            except (ValueError, AttributeError):
+                pass
+        self._anchor_lines = []
+        self._anchor_label = None
+        anchor = get_anchor()
+        if not anchor.visible:
+            self.widget.draw_idle()
+            return
+        leg = self._pixels_to_mm(anchor.size_px)
+        horizontal, vertical = anchor_legs(
+            (anchor.x, anchor.y), anchor.corner, leg
+        )
+        for start, end in (horizontal, vertical):
+            line, = self.ax.plot(
+                [start[0], end[0]], [start[1], end[1]],
+                color="#f59e0b", linewidth=1.2, zorder=9, picker=False,
+            )
+            self._anchor_lines.append(line)
+        self._anchor_label = self.ax.annotate(
+            f"G X{anchor.x:g} Y{anchor.y:g}",
+            xy=(anchor.x, anchor.y), xytext=(6, 6),
+            textcoords="offset points",
+            color="#b45309", fontsize=7, ha="left", va="bottom", zorder=9,
+        )
+        self.widget.draw_idle()
+
+    def set_anchor(self) -> None:
+        """Vẽ lại dấu điểm cố định theo cài đặt hiện tại."""
+        self._draw_anchor()
+
     def set_start_point(self, x: Optional[float], y: Optional[float]) -> None:
         """Vẽ/kéo điểm đầu toolpath (toạ độ máy thực tế)."""
         if self._start_marker is not None:
@@ -217,9 +298,180 @@ class DrawingCanvas:
         self.display_offset = (float(dx), float(dy))
         self.update_entities(self.entities, preserve_view=False)
 
+    # ----------------------------------------------------------------- groups
+
+    def group_offsets(self) -> Dict[int, Tuple[float, float]]:
+        """Offset riêng của từng entity theo nhóm chứa nó."""
+        result: Dict[int, Tuple[float, float]] = {}
+        for group in self.groups:
+            for entity_id in group.ids:
+                result[entity_id] = (group.offset_x, group.offset_y)
+        return result
+
+    def group_offset_of(self, entity_id: int) -> Tuple[float, float]:
+        """Offset của entity trong nhóm (0,0 nếu không thuộc nhóm nào)."""
+        for group in self.groups:
+            if entity_id in group.ids:
+                return (group.offset_x, group.offset_y)
+        return (0.0, 0.0)
+
+    def active_group_obj(self) -> Optional[Group]:
+        """Nhóm đang được chỉnh (None nếu chưa có nhóm nào)."""
+        if 0 <= self.active_group < len(self.groups):
+            return self.groups[self.active_group]
+        return None
+
+    def set_group_mode(self, enabled: bool) -> None:
+        """Bật/tắt chế độ kéo khung chọn nhóm hình."""
+        self.cancel_move()
+        self.group_mode = bool(enabled)
+        if enabled:
+            self.pan_mode = False
+            self.drag_drawing_mode = False
+            self.placement_mode = None
+            self._drag_start = None
+        self._update_cursor()
+        self.refresh_colors()
+        self.widget.draw_idle()
+
+    def set_groups(self, groups: Sequence[Group], active: int = -1) -> None:
+        """Nạp danh sách nhóm (mở dự án) và vẽ lại."""
+        self.groups = list(groups)
+        self.active_group = active if 0 <= active < len(self.groups) else -1
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+
+    def set_active_group(self, index: int) -> None:
+        """Chọn nhóm đang làm việc."""
+        self.active_group = int(index)
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+
+    def add_entities_to_group(
+        self, ids: Sequence[int], additive: bool = False,
+    ) -> Group:
+        """Đưa entity vào nhóm đang chọn (tạo nhóm mới nếu chưa có)."""
+        unique = [int(i) for i in ids]
+        group = self.active_group_obj()
+        if group is None or not additive:
+            group = Group(ids=list(unique))
+            self.groups.append(group)
+            self.active_group = len(self.groups) - 1
+        else:
+            for entity_id in unique:
+                if entity_id not in group.ids:
+                    group.ids.append(entity_id)
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+        return group
+
+    def toggle_entity_in_group(self, entity_id: int) -> None:
+        """Bật/tắt một entity trong nhóm đang chọn."""
+        group = self.active_group_obj()
+        if group is None:
+            self.add_entities_to_group([entity_id])
+            return
+        if entity_id in group.ids:
+            group.ids.remove(entity_id)
+        else:
+            group.ids.append(int(entity_id))
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+
+    def clear_groups(self) -> None:
+        """Xoá mọi nhóm (các hình tự về vị trí trước khi căn)."""
+        self.groups = []
+        self.active_group = -1
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+
+    def clear_active_group(self) -> bool:
+        """Xoá nhóm đang chọn, hoàn vị trí các hình trong nhóm đó."""
+        if self.active_group_obj() is None:
+            return False
+        self.groups.pop(self.active_group)
+        self.active_group = (
+            min(self.active_group, len(self.groups) - 1) if self.groups else -1
+        )
+        self.update_entities(self.entities, preserve_view=True)
+        if self.on_group_changed is not None:
+            self.on_group_changed()
+        return True
+
+    def replace_group_entity(
+        self, old_id: int, new_ids: Sequence[int],
+    ) -> None:
+        """Thay entity ``old_id`` bằng các id mới (khi tách hình thành cạnh).
+
+        Các cạnh mới thừa hưởng offset của nhóm nên giữ đúng vị trí đã căn.
+        """
+        replacements = [int(i) for i in new_ids]
+        changed = False
+        for group in self.groups:
+            if old_id not in group.ids:
+                continue
+            changed = True
+            index = group.ids.index(old_id)
+            group.ids = (
+                group.ids[:index] + replacements + group.ids[index + 1:]
+            )
+            seen: List[int] = []
+            for entity_id in group.ids:
+                if entity_id not in seen:
+                    seen.append(entity_id)
+            group.ids = seen
+        if changed:
+            self._drop_empty_groups()
+
+    def remove_group_entities(self, ids: Sequence[int]) -> None:
+        """Bỏ các entity đã xoá khỏi mọi nhóm (nhóm rỗng bị xoá)."""
+        removed = {int(i) for i in ids}
+        changed = False
+        for group in self.groups:
+            before = len(group.ids)
+            group.ids = [i for i in group.ids if i not in removed]
+            if len(group.ids) != before:
+                changed = True
+        if changed:
+            self._drop_empty_groups()
+
+    def _drop_empty_groups(self) -> None:
+        """Xoá nhóm không còn hình nào và chỉnh ``active_group`` cho hợp lệ."""
+        if not any(not group.ids for group in self.groups):
+            return
+        before = self.active_group
+        self.groups = [group for group in self.groups if group.ids]
+        if not self.groups:
+            self.active_group = -1
+        else:
+            self.active_group = max(0, min(before, len(self.groups) - 1))
+
+    def group_bbox(self, group: Optional[Group] = None) -> Tuple[float, float, float, float]:
+        """Bbox hiển thị (đã gồm offset toàn cục và offset nhóm) của nhóm."""
+        target = group or self.active_group_obj()
+        if target is None:
+            return (0.0, 0.0, 0.0, 0.0)
+        wanted = set(target.ids)
+        points = [
+            (p[0] + self.display_offset[0] + target.offset_x,
+             p[1] + self.display_offset[1] + target.offset_y)
+            for e in self.entities if e.id in wanted for p in e.points
+        ]
+        if not points:
+            return (0.0, 0.0, 0.0, 0.0)
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        return (min(xs), min(ys), max(xs), max(ys))
+
     def _display_points(self, entity: Entity) -> List[Point]:
         dx, dy = self.display_offset
-        return [(p[0] + dx, p[1] + dy) for p in entity.points]
+        gx, gy = self.group_offset_of(entity.id)
+        return [(p[0] + dx + gx, p[1] + dy + gy) for p in entity.points]
 
     def apply_work_limits(self, limits: SoftLimits | None = None) -> None:
         """Cập nhật khung làm việc đang vẽ."""
@@ -232,7 +484,7 @@ class DrawingCanvas:
         tk_w = self.widget.get_tk_widget()
         if self.placement_mode is not None:
             cursor = "crosshair"
-        elif self.pan_mode or self._hover_movable or self._move_pending is not None:
+        elif self.pan_mode or self._hover_movable or self._move_pending is not None or self.drag_drawing_mode:
             cursor = "fleur"
         else:
             cursor = ""
@@ -247,6 +499,19 @@ class DrawingCanvas:
         self.placement_mode = kind
         if kind is not None:
             self.pan_mode = False
+            self.drag_drawing_mode = False
+            self.group_mode = False
+            self._drag_start = None
+        self._update_cursor()
+
+    def set_drag_drawing_mode(self, enabled: bool) -> None:
+        """Bật/tắt chế độ kéo toàn bộ bản vẽ vào điểm cố định."""
+        self.cancel_move()
+        self.drag_drawing_mode = bool(enabled)
+        if enabled:
+            self.pan_mode = False
+            self.placement_mode = None
+            self.group_mode = False
             self._drag_start = None
         self._update_cursor()
 
@@ -256,6 +521,8 @@ class DrawingCanvas:
         self.pan_mode = bool(enabled)
         if enabled:
             self.placement_mode = None
+            self.drag_drawing_mode = False
+            self.group_mode = False
             self._drag_start = None
         self._update_cursor()
 
@@ -279,6 +546,7 @@ class DrawingCanvas:
         ny0 = cy - ry * new_y
         self.ax.set_xlim(nx0, nx0 + new_x)
         self.ax.set_ylim(ny0, ny0 + new_y)
+        self._draw_anchor()
         self.widget.draw_idle()
 
     def zoom_in(self) -> None:
@@ -292,6 +560,7 @@ class DrawingCanvas:
     def zoom_fit(self) -> None:
         """Fit drawing entities and work limits into the viewport."""
         self._auto_scale()
+        self._draw_anchor()
         self.widget.draw_idle()
 
     # ----------------------------------------------------------------- data
@@ -304,6 +573,12 @@ class DrawingCanvas:
         self._segment_index = []
         self._preview = []
         self._clear_guides()
+        for artist in self._group_artists:
+            try:
+                artist.remove()
+            except (ValueError, AttributeError):
+                pass
+        self._group_artists = []
         self.ax.clear()
         self._style_axes()
         self._coord_text = None
@@ -313,11 +588,14 @@ class DrawingCanvas:
         self._limits_label = None
         self._home_marker = None
         self._home_label = None
+        self._anchor_lines = []
+        self._anchor_label = None
         self._start_marker = None
         self._start_label = None
         if self.show_limits:
             self._draw_work_limits()
         self._draw_home_marker()
+        self._draw_anchor()
         if self.start_point is not None:
             self.set_start_point(*self.start_point)
         self._draw_empty_state()
@@ -376,8 +654,59 @@ class DrawingCanvas:
         }
         self.refresh_colors()
 
+    def _draw_groups(self) -> None:
+        """Vẽ bbox nhóm đang làm việc và đường dẫn góc bbox → điểm G."""
+        for artist in self._group_artists:
+            try:
+                artist.remove()
+            except (ValueError, AttributeError):
+                pass
+        self._group_artists = []
+        group = self.active_group_obj()
+        if not self.group_mode or group is None or not group.ids:
+            self.widget.draw_idle()
+            return
+        bbox = self.group_bbox(group)
+        x0, y0, x1, y1 = bbox
+        rect = Rectangle(
+            (x0, y0), x1 - x0, y1 - y0,
+            fill=False, edgecolor=GROUP_COLOR, linestyle="--",
+            linewidth=1.2, zorder=29, picker=False,
+        )
+        self.ax.add_patch(rect)
+        self._group_artists.append(rect)
+        tag = self.ax.text(
+            x0, y1, f"NHÓM {self.active_group + 1} ({len(group.ids)} hình)",
+            color="#b45309", fontsize=7, ha="left", va="bottom", zorder=30,
+            bbox={"facecolor": "#ffffff", "edgecolor": GROUP_COLOR,
+                  "alpha": 0.9, "boxstyle": "round,pad=0.2"},
+        )
+        self._group_artists.append(tag)
+        cfg = get_anchor()
+        corner = bbox_corner(bbox, cfg.corner)
+        target = (cfg.x, cfg.y)
+        dist = math.hypot(corner[0] - target[0], corner[1] - target[1])
+        snapped = dist <= cfg.snap_tol
+        color = "#2f9e44" if snapped else GROUP_COLOR
+        line, = self.ax.plot(
+            [corner[0], target[0]], [corner[1], target[1]],
+            linestyle="--", linewidth=1.2, color=color,
+            zorder=30, picker=False,
+        )
+        self._group_artists.append(line)
+        label = self.ax.text(
+            (corner[0] + target[0]) / 2.0, (corner[1] + target[1]) / 2.0,
+            "KHỚP G" if snapped else f"{dist:.1f} mm",
+            ha="center", va="center", color=color, fontsize=8, zorder=31,
+            bbox={"facecolor": "#ffffff", "edgecolor": PALETTE["border"],
+                  "alpha": 0.94, "boxstyle": "round,pad=0.25"},
+        )
+        self._group_artists.append(label)
+        self.widget.draw_idle()
+
     def refresh_colors(self) -> None:
         """Repaint entity colors according to the selected operation."""
+        self._draw_groups()
         if self.collection is None:
             self._notify(0)
             return
@@ -385,10 +714,19 @@ class DrawingCanvas:
         widths = []
         count = 0
         selected = set(self._selection)
+        group_ids = set(self.group_offsets()) if self.group_mode else set()
         for entity_id in self._segment_entity:
             kind = self._selection.get(entity_id)
-            colors.append(COLORS.get(kind, COLORS[None]))
-            widths.append(3.0 if kind else 0.9)
+            in_group = entity_id in group_ids
+            if kind:
+                colors.append(COLORS.get(kind, COLORS[None]))
+                widths.append(3.0)
+            elif in_group:
+                colors.append(GROUP_COLOR)
+                widths.append(2.5)
+            else:
+                colors.append(COLORS[None])
+                widths.append(0.9)
         count = sum(1 for entity in self.entities if entity.id in selected)
         self.collection.set_color(colors)
         self.collection.set_linewidths(widths)
@@ -404,7 +742,7 @@ class DrawingCanvas:
             return
         if self.collection is None or event.artist is not self.collection:
             return
-        if not self.current_op:
+        if not self.current_op and not self.group_mode:
             return
         indices = getattr(event, "ind", None)
         if indices is None or len(indices) == 0:
@@ -413,6 +751,9 @@ class DrawingCanvas:
             indices, getattr(event, "xdata", None), getattr(event, "ydata", None)
         )
         entity_id = self._segment_entity[index]
+        if self.group_mode:
+            self.toggle_entity_in_group(entity_id)
+            return
         if self.on_pick_segment is not None:
             self.on_pick_segment(entity_id, self._segment_index[index])
             return
@@ -532,11 +873,194 @@ class DrawingCanvas:
                 pass
         self._guide_artists = []
 
+    def _draw_anchor_guide(
+        self, offset: Tuple[float, float], snapped: bool, distance: float
+    ) -> None:
+        """Đường nối góc bbox đang kéo tới điểm neo kèm khoảng cách mm."""
+        self._clear_guides()
+        if not self.entities:
+            return
+        bbox = bounding_box(p for e in self.entities for p in e.points)
+        cfg = get_anchor()
+        corner = bbox_corner(bbox, cfg.corner)
+        cur = (corner[0] + offset[0], corner[1] + offset[1])
+        target = (cfg.x, cfg.y)
+        color = "#2f9e44" if snapped else "#f59e0b"
+        line, = self.ax.plot(
+            [cur[0], target[0]], [cur[1], target[1]],
+            linestyle="--", linewidth=1.3, color=color,
+            zorder=30, picker=False,
+        )
+        self._guide_artists.append(line)
+        text = "KHỚP G" if snapped else f"{distance:.1f} mm"
+        label = self.ax.text(
+            (cur[0] + target[0]) / 2.0, (cur[1] + target[1]) / 2.0,
+            text, ha="center", va="center", color=color, fontsize=8, zorder=31,
+            bbox={
+                "facecolor": "#ffffff", "edgecolor": PALETTE["border"],
+                "alpha": 0.94, "boxstyle": "round,pad=0.25",
+            },
+        )
+        self._guide_artists.append(label)
+        self.widget.draw_idle()
+
     def _draw_guides(self, moving_ids: set[int], dx: float = 0.0, dy: float = 0.0) -> None:
         self._clear_guides()
         moved = [e for e in self.entities if e.id in moving_ids]
         if not moved:
             return
+        moving_polys = self._moving_polygons(moving_ids, dx, dy)
+        if moving_polys:
+            guides = self._gap_guides(moving_polys)
+            labelled = self._pick_labels_per_direction(guides)
+            for guide in guides:
+                self._draw_gap_guide(guide, with_label=guide in labelled)
+            for guide in frame_gaps(moving_polys, self.work_limits):
+                self._draw_frame_guide(guide)
+        else:
+            self._draw_frame_guides(moving_ids, dx, dy)
+        self.widget.draw_idle()
+
+    @staticmethod
+    def _pick_labels_per_direction(guides: List[GapGuide]) -> List[GapGuide]:
+        """Mỗi (hướng, loại trong/ngoài) giữ 1 nhãn gần nhất — đủ 2 nhãn/hướng."""
+        best: Dict[tuple[str, bool], GapGuide] = {}
+        for guide in guides:
+            key = (guide.direction, guide.inside)
+            current = best.get(key)
+            if current is None or guide.distance < current.distance:
+                best[key] = guide
+        return list(best.values())
+
+    def _moving_polygons(
+        self, moving_ids: set[int], dx: float, dy: float,
+    ) -> List[Polygon]:
+        """Vùng của các hình đang kéo (đã cộng offset hiển thị và kéo).
+
+        Hình kín ⇒ dùng chính polygon (bám mặt thật); hình hở ⇒ dùng bbox
+        của nó để vẫn đo được khoảng cách.
+        """
+        result: List[Polygon] = []
+        for entity in self.entities:
+            if entity.id not in moving_ids:
+                continue
+            base = self._move_origin.get(entity.id, entity)
+            points = [
+                (p[0] + dx, p[1] + dy) for p in self._display_points(base)
+            ]
+            polygon = None
+            if entity.closed:
+                polygon = closed_polygon_of_points(points)
+            else:
+                x0, y0, x1, y1 = bounding_box(points)
+                polygon = Polygon([
+                    (x0, y0), (x1, y0), (x1, y1), (x0, y1),
+                ])
+            if polygon is not None:
+                result.append(polygon)
+        return result
+
+    def _gap_guides(self, moving_polys: List[Polygon]) -> List[GapGuide]:
+        """Khe hở tới từng nét lân cận (nét kín và nét hở)."""
+        moving_ids = set(self._move_origin)
+        closed_others: List[Tuple[int, Polygon]] = []
+        open_others: List[Tuple[int, List[LineString]]] = []
+        for entity in self.entities:
+            if entity.id in moving_ids:
+                continue
+            if entity.closed:
+                polygon = closed_polygon_of_points(self._display_points(entity))
+                if polygon is not None:
+                    closed_others.append((entity.id, polygon))
+                continue
+            lines = entity_lines(entity)
+            if lines:
+                gx, gy = self.group_offset_of(entity.id)
+                shifted = [
+                    LineString([
+                        (p[0] + self.display_offset[0] + gx,
+                         p[1] + self.display_offset[1] + gy)
+                        for p in line.coords
+                    ])
+                    for line in lines
+                ]
+                open_others.append((entity.id, shifted))
+        return gap_guides(moving_polys, closed_others, open_others)
+
+    def _draw_gap_guide(self, guide: GapGuide, with_label: bool = True) -> None:
+        """Vẽ đường đứt nối 2 mép kèm vạch chỉ báo mép và số mm."""
+        color = PALETTE["danger"] if guide.outside else PALETTE["accent"]
+        (gx0, gy0), (gx1, gy1) = guide.start, guide.end
+        line, = self.ax.plot(
+            [gx0, gx1], [gy0, gy1],
+            linestyle="--", linewidth=1.2, color=color,
+            zorder=30, picker=False,
+        )
+        self._guide_artists.append(line)
+        self._guide_artists.extend(
+            self._draw_edge_marks(gx0, gy0, gx1, gy1, color)
+        )
+        if not with_label:
+            return
+        mx, my = (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0
+        label = self.ax.text(
+            mx, my, f"{abs(guide.distance):.1f} mm",
+            ha="center", va="center", color=color, fontsize=8, zorder=31,
+            bbox={
+                "facecolor": "#ffffff", "edgecolor": PALETTE["border"],
+                "alpha": 0.94, "boxstyle": "round,pad=0.25",
+            },
+        )
+        self._guide_artists.append(label)
+
+    def _draw_frame_guide(self, guide: GapGuide) -> None:
+        """Vẽ khoảng cách tới khung làm việc (màu tím, không có vạch mép)."""
+        color = PALETTE["danger"] if guide.outside else FRAME_GUIDE_COLOR
+        (gx0, gy0), (gx1, gy1) = guide.start, guide.end
+        line, = self.ax.plot(
+            [gx0, gx1], [gy0, gy1],
+            linestyle=":", linewidth=1.0, color=color, alpha=0.85,
+            zorder=29, picker=False,
+        )
+        self._guide_artists.append(line)
+        mx, my = (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0
+        label = self.ax.text(
+            mx, my, f"{abs(guide.distance):.1f} mm",
+            ha="center", va="center", color=color, fontsize=8, zorder=31,
+            bbox={
+                "facecolor": "#ffffff", "edgecolor": PALETTE["border"],
+                "alpha": 0.9, "boxstyle": "round,pad=0.2",
+            },
+        )
+        self._guide_artists.append(label)
+
+    def _draw_edge_marks(
+        self, x0: float, y0: float, x1: float, y1: float, color: str,
+    ) -> List:
+        """Hai vạch ngắn vuông góc tại 2 mép để biết đo từ đâu tới đâu."""
+        dx, dy = x1 - x0, y1 - y0
+        length = math.hypot(dx, dy)
+        if length <= 1e-9:
+            return []
+        ux, uy = dx / length, dy / length
+        px, py = -uy, ux
+        size = min(2.0, max(0.6, length * 0.18))
+        marks = []
+        for (mx, my) in ((x0, y0), (x1, y1)):
+            half = size / 2.0
+            line, = self.ax.plot(
+                [mx - px * half, mx + px * half],
+                [my - py * half, my + py * half],
+                color=color, linewidth=1.4, zorder=31, picker=False,
+            )
+            marks.append(line)
+        return marks
+
+    def _draw_frame_guides(
+        self, moving_ids: set[int], dx: float, dy: float,
+    ) -> None:
+        """Fallback: 4 khoảng cách tới khung làm việc (khi không dựng được vùng)."""
+        moved = [e for e in self.entities if e.id in moving_ids]
         x0, y0, x1, y1 = bounding_box(
             p for e in moved for p in self._display_points(e)
         )
@@ -564,6 +1088,19 @@ class DrawingCanvas:
                 },
             )
             self._guide_artists.append(label)
+
+    def _preview_drag_anchor(
+        self, offset: Tuple[float, float], snapped: bool, distance: float
+    ) -> None:
+        """Dịch tạm LineCollection theo offset và vẽ thước tới điểm neo."""
+        if self.collection is not None:
+            segments: List[List[Point]] = []
+            for entity in self.entities:
+                points = [(p[0] + offset[0], p[1] + offset[1]) for p in entity.points]
+                for start, end in zip(points, points[1:]):
+                    segments.append([start, end])
+            self.collection.set_segments(segments)
+        self._draw_anchor_guide(offset, snapped, distance)
 
     def _preview_move(self, ids: set[int], dx: float, dy: float) -> None:
         self._move_dx, self._move_dy = dx, dy
@@ -595,7 +1132,12 @@ class DrawingCanvas:
     def cancel_move(self) -> None:
         """Huỷ thao tác kéo đang diễn ra, khôi phục vị trí cũ."""
         self._start_drag = False
+        self._drag_pending = None
+        self._drag_active = False
+        self._drag_press_px = None
+        self._drag_snap = None
         if self._move_pending is None:
+            self._clear_guides()
             return
         self._restore_preview()
         self._move_pending = None
@@ -633,6 +1175,16 @@ class DrawingCanvas:
             if event.xdata is not None and event.ydata is not None and self.on_place_click:
                 self.on_place_click(float(event.xdata), float(event.ydata))
             return
+        if (self.drag_drawing_mode and event.button == 1
+                and event.xdata is not None and event.ydata is not None):
+            self._drag_pending = (float(event.xdata), float(event.ydata))
+            self._drag_press_px = (
+                float(event.x) if event.x is not None else None,
+                float(event.y) if event.y is not None else None,
+            )
+            self._drag_active = False
+            self._drag_start = None
+            return
         if (event.button == 1 and not self.draw_only
                 and event.xdata is not None and event.ydata is not None
                 and self._hit_start(float(event.xdata), float(event.ydata))):
@@ -664,6 +1216,7 @@ class DrawingCanvas:
             dy = -(float(event.y) - sy) * (y1 - y0) / max(1.0, float(bbox.height))
             self.ax.set_xlim(x0 + dx, x1 + dx)
             self.ax.set_ylim(y0 + dy, y1 + dy)
+            self._draw_anchor()
             self.widget.draw_idle()
             return
         if event.inaxes != self.ax:
@@ -685,6 +1238,21 @@ class DrawingCanvas:
             self.set_start_point(x, y)
             if self.on_start_point_moved is not None:
                 self.on_start_point_moved(x, y)
+            return
+        if self._drag_pending is not None:
+            if not self._drag_active and self._drag_press_px is not None and event.x is not None:
+                moved_px = ((float(event.x) - self._drag_press_px[0]) ** 2
+                            + (float(event.y) - self._drag_press_px[1]) ** 2)
+                if moved_px >= 4.0:
+                    self._drag_active = True
+            if self._drag_active:
+                base_dx, base_dy = self.display_offset
+                dx = base_dx + x - self._drag_pending[0]
+                dy = base_dy + y - self._drag_pending[1]
+                bbox = bounding_box(p for e in self.entities for p in e.points)
+                offset, snapped, distance = anchor_snap(bbox, (dx, dy))
+                self._drag_snap = (offset, snapped, distance)
+                self._preview_drag_anchor(offset, snapped, distance)
             return
         if self._move_pending is not None:
             if self._move_press_px is not None and event.x is not None and event.y is not None:
@@ -731,6 +1299,21 @@ class DrawingCanvas:
         if self._start_drag and event.button == 1:
             self._start_drag = False
             return
+        if self._drag_pending is not None and event.button == 1:
+            snap = self._drag_snap
+            self._drag_pending = None
+            self._drag_active = False
+            self._drag_press_px = None
+            self._drag_snap = None
+            self._clear_guides()
+            if snap is not None:
+                self.set_display_offset(snap[0][0], snap[0][1])
+                if self.on_drag_drawing is not None:
+                    self.on_drag_drawing(snap[0][0], snap[0][1])
+            self._rebuild_scene(self.entities, preserve_view=True)
+            self.refresh_colors()
+            self.widget.draw_idle()
+            return
         if self._move_pending is not None and event.button == 1:
             ids = set(self._move_origin)
             hit_id = self._hit_movable(*self._move_pending) if self._move_pending else None
@@ -768,6 +1351,19 @@ class DrawingCanvas:
                 left, right = sorted((x0, x1))
                 bottom, top = sorted((y0, y1))
                 add = bool(getattr(event, "key", "") == "shift")
+                if self.group_mode:
+                    hits = [
+                        entity.id for entity in self.entities
+                        if self._in_box(
+                            self._display_points(entity), left, right, bottom, top
+                        )
+                    ]
+                    if hits:
+                        self.add_entities_to_group(hits, additive=add)
+                    else:
+                        self.widget.draw_idle()
+                    self._drag_start = None
+                    return
                 if not add:
                     self._selection = {}
                 value = self.current_op or "ON"
@@ -820,8 +1416,8 @@ class DrawingCanvas:
     def bounds(self) -> Optional[Tuple[float, float, float, float]]:
         if not self.entities:
             return None
-        xs = [p[0] + self.display_offset[0] for e in self.entities for p in e.points]
-        ys = [p[1] + self.display_offset[1] for e in self.entities for p in e.points]
+        xs = [p[0] for e in self.entities for p in self._display_points(e)]
+        ys = [p[1] for e in self.entities for p in self._display_points(e)]
         if not xs:
             return None
         return min(xs), min(ys), max(xs), max(ys)

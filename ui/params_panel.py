@@ -71,6 +71,7 @@ ADVANCED_NUMERIC: List[Tuple[str, str, str]] = [
 ]
 
 ADVANCED_FLAGS: List[Tuple[str, str]] = [
+    ("Dùng điểm cố định (ốc eto)", "use_anchor"),
     ("Dùng offset điểm đầu", "use_start_offset"),
     ("Đổi dao T..M6 + G43 H..", "toolchange"),
     ("Thêm trục A0.", "a0"),
@@ -79,6 +80,7 @@ ADVANCED_FLAGS: List[Tuple[str, str]] = [
     ("Cắt climb (ngoài CCW, trong CW)", "climb"),
     ("Khoét từ ngoài vào trong", "pocket_outside_in"),
     ("Ramp xuống dần", "ramp"),
+    ("Khoan peck nhiều lượt (theo bước xuống)", "drill_peck"),
     ("Lead-in đầu nét", "lead_in"),
     ("Lead-out cuối nét", "lead_out"),
     ("Tab giữ chi tiết", "tabs"),
@@ -94,6 +96,8 @@ HINTS = {
     "step_down": "Mỗi lượt hạ dao theo chiều Z+ bao nhiêu mm; không nên lớn hơn Ø dao.",
     "feed": "F500: tốc độ chạy dao khi cắt.",
     "plunge_feed": "F400: tốc độ đâm xuống theo trục Z.",
+    "drill_peck": "Mặc định tắt: khoan 1 lần xuống tổng chiều sâu. "
+                  "Bật để chia nhiều lượt theo bước xuống (peck).",
 }
 
 FIELD_ERROR: Dict[str, str] = {}

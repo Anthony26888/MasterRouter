@@ -28,6 +28,38 @@ SHAPE_META = {
     "HEXAGON": ("Hình lục giác", "shape_hexagon"),
 }
 
+_ANCHOR_LABELS = [
+    "Tâm hình",
+    "Trái dưới",
+    "Trái trên",
+    "Phải trên",
+    "Phải dưới",
+]
+_ANCHOR_MODES = {
+    "Tâm hình": "center",
+    "Trái dưới": "bottom_left",
+    "Trái trên": "top_left",
+    "Phải trên": "top_right",
+    "Phải dưới": "bottom_right",
+    "Góc dưới-trái": "bottom_left",
+}
+_MODE_LABELS = {
+    "center": "Tâm hình",
+    "corner": "Trái dưới",
+    "bottom_left": "Trái dưới",
+    "top_left": "Trái trên",
+    "top_right": "Phải trên",
+    "bottom_right": "Phải dưới",
+}
+
+
+def _anchor_mode_label(saved: str) -> str:
+    """Ánh xạ giá trị đã lưu sang nhãn hiển thị hợp lệ."""
+    if saved in _ANCHOR_MODES:
+        return saved
+    return _MODE_LABELS.get(saved, "Tâm hình")
+
+
 _DEFAULT_VALUES: Dict[str, dict] = {
     "LINE": {"length": "50", "angle": "0"},
     "SQUARE": {"side": "40", "anchor_mode": "Tâm hình"},
@@ -153,11 +185,11 @@ class ShapeInputDialog(tk.Toplevel):
                 ).pack(side="left", padx=2)
         elif self.shape_kind == "SQUARE":
             row = self._add_num_field(grid, row, "Cạnh hình vuông", "side", "mm", focus=True)
-            row = self._add_combo_field(grid, row, "Điểm đặt", "anchor_mode", ["Tâm hình", "Góc dưới-trái"])
+            row = self._add_combo_field(grid, row, "Điểm đặt", "anchor_mode", _ANCHOR_LABELS)
         elif self.shape_kind == "RECT":
             row = self._add_num_field(grid, row, "Chiều rộng (X)", "width", "mm", focus=True)
             row = self._add_num_field(grid, row, "Chiều cao (Y)", "height", "mm")
-            row = self._add_combo_field(grid, row, "Điểm đặt", "anchor_mode", ["Tâm hình", "Góc dưới-trái"])
+            row = self._add_combo_field(grid, row, "Điểm đặt", "anchor_mode", _ANCHOR_LABELS)
         elif self.shape_kind == "CIRCLE":
             row = self._add_num_field(grid, row, "Đường kính Ø", "diameter", "mm", focus=True)
             self.vars["diameter"].trace_add("write", lambda *_: self._update_live_info())
@@ -176,7 +208,7 @@ class ShapeInputDialog(tk.Toplevel):
             grid2 = ttk.Frame(dim_card, style="Surface.TFrame")
             grid2.pack(fill="x", pady=(2, 0))
             grid2.columnconfigure(0, weight=1)
-            self._add_combo_field(grid2, 0, "Điểm đặt", "anchor_mode", ["Tâm hình", "Góc dưới-trái"])
+            self._add_combo_field(grid2, 0, "Điểm đặt", "anchor_mode", _ANCHOR_LABELS)
             self.vars["base"].trace_add("write", lambda *_: self._sync_triangle_height())
             self._on_equilateral_toggle()
         elif self.shape_kind == "HEXAGON":
@@ -230,7 +262,10 @@ class ShapeInputDialog(tk.Toplevel):
         ttk.Label(parent, text=label, background=PALETTE["surface"]).grid(
             row=row, column=0, sticky="w", pady=3
         )
-        var = tk.StringVar(value=str(self.saved_values.get(key, values[0])))
+        saved = str(self.saved_values.get(key, values[0]))
+        if key == "anchor_mode":
+            saved = _anchor_mode_label(saved)
+        var = tk.StringVar(value=saved)
         self.vars[key] = var
         ttk.Combobox(
             parent, textvariable=var, values=values, state="readonly", width=13
@@ -297,14 +332,14 @@ class ShapeInputDialog(tk.Toplevel):
                 self.saved_values = {"length": f"{length:g}", "angle": f"{angle:g}"}
             elif self.shape_kind == "SQUARE":
                 side = self._num("side", "Cạnh")
-                mode = "corner" if "Góc" in self.vars["anchor_mode"].get() else "center"
+                mode = _ANCHOR_MODES.get(self.vars["anchor_mode"].get(), "center")
                 entity = make_square(self.entity_id, anchor, side, anchor_mode=mode)
                 summary = f"Hình vuông {side:g}×{side:g} mm"
                 self.saved_values = {"side": f"{side:g}", "anchor_mode": self.vars["anchor_mode"].get()}
             elif self.shape_kind == "RECT":
                 w = self._num("width", "Chiều rộng")
                 h = self._num("height", "Chiều cao")
-                mode = "corner" if "Góc" in self.vars["anchor_mode"].get() else "center"
+                mode = _ANCHOR_MODES.get(self.vars["anchor_mode"].get(), "center")
                 entity = make_rectangle(self.entity_id, anchor, w, h, anchor_mode=mode)
                 summary = f"Hình chữ nhật {w:g}×{h:g} mm"
                 self.saved_values = {"width": f"{w:g}", "height": f"{h:g}", "anchor_mode": self.vars["anchor_mode"].get()}
@@ -317,7 +352,7 @@ class ShapeInputDialog(tk.Toplevel):
                 base = self._num("base", "Cạnh đáy")
                 eq = self.equilateral_var.get()
                 h = None if eq else self._num("height", "Chiều cao")
-                mode = "corner" if "Góc" in self.vars["anchor_mode"].get() else "center"
+                mode = _ANCHOR_MODES.get(self.vars["anchor_mode"].get(), "center")
                 entity = make_triangle(self.entity_id, anchor, base, h, anchor_mode=mode)
                 h_disp = base * math.sqrt(3) / 2 if eq else h
                 summary = f"Tam giác {base:g}×{h_disp:.1f} mm"

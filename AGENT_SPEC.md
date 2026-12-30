@@ -109,6 +109,7 @@ class Params:
 - Panel **thông số** nhập tay, kiểm tra hợp lệ (số, > 0), báo lỗi dễ hiểu.
 - Lưu và nạp **bộ thông số theo vật liệu** (JSON): MDF, gỗ thật, nhôm, acrylic.
 - Lưu và mở **dự án** (`.json`) gồm đường dẫn bản vẽ, các nét đã chọn, kiểu gia công, thông số.
+- Kéo hình vẽ tay (tab **Vẽ hình**): hiện **đồng thời** (1) **khe hở tới nét lân cận** — nét khép kín (`entity_polygon`) lẫn nét hở (`entity_lines`); hai hình **lồng nhau** (kéo hình trong `other.contains(moving)` hoặc kéo hình ngoài `moving.contains(other)`) ⇒ `directional_gaps()` phóng tia vuông góc từ **trung điểm 4 cạnh** (trái/phải/trên/dưới) tới biên nét kia ⇒ thấy đủ 4 khoảng cách (ví dụ vuông 40×40 trong vuông 100×100 ⇒ 30 mm × 4, kéo hình nào cũng vậy); nét chỉ nằm một bên ⇒ khoảng cách tối thiểu (`nearest_points` với `boundary`) + hướng có tia giao; mỗi khoảng cách vẽ đường đứt + 2 vạch mép + số mm, mỗi **(hướng, trong/ngoài)** giữ 1 nhãn gần nhất (đủ 2 nhãn/hướng); (2) **4 khoảng cách tới khung làm việc** (`frame_gaps()`, nét chấm tím) — luôn hiện.
 
 ### 5.3 Kiểu gia công
 
@@ -118,9 +119,16 @@ class Params:
 | `IN` Cắt trong | Offset vào trong `tool_dia/2`. Nếu offset rỗng (lỗ nhỏ hơn dao) → cảnh báo, bỏ qua. |
 | `ON` Trên nét | Chạy đúng tâm nét, áp dụng cả nét hở. |
 | `POCKET` Khoét lòng | Offset vào trong lặp lại theo `stepover` cho đến khi rỗng. Cắt từ trong ra ngoài hoặc ngoài vào (cấu hình). |
-| `DRILL` Khoan | Tại tâm của hình tròn/kín; khoan nhiều lượt (peck) theo `step_down`. |
+| `DRILL` Khoan | Tại tâm của hình tròn/kín; mặc định khoan **1 lần** xuống `total_depth`; bật `drill_peck` (Tùy chọn nâng cao) để chia nhiều lượt (peck) theo `step_down`. |
 
 Nét hở được chọn `OUT/IN/POCKET` thì **cảnh báo** và tự chuyển thành `ON`.
+
+### 5.3b Định vị phôi theo điểm cố định (ốc eto)
+- Trong **Cài đặt** khai báo điểm cố định `anchor_x/anchor_y` (toạ độ máy đo bằng dao), góc bbox cần khớp `anchor_corner` (`BL/BR/TL/TR`), bật/tắt dấu góc vuông, ngưỡng hít `anchor_snap_tol` (mm) và kích thước dấu `anchor_size_px` (px cố định trên canvas, mặc định 10 px, nhãn 7pt). Lưu tại `~/.masterrouter/settings.json`.
+- Canvas vẽ dấu góc vuông tại điểm G; chế độ **Kéo bản vẽ** kéo toàn bộ bản vẽ (chỉ đổi `display_offset`, không sửa `entity.points`), hít góc bbox vào G khi lệch ≤ ngưỡng, hiện thước mm; nút **Căn vào G** / **Bỏ neo**.
+- Offset `Δ = G − góc_bbox` là nguồn dịch duy nhất cho canvas, preview, `.nc` (cờ `Params.use_anchor`) và biên phôi mô phỏng; bật định vị G thì tắt offset điểm đầu để không cộng dồn. Header `.nc` ghi `(ANCHOR G X.. Y.. CORNER .. OFFSET X.. Y..)`.
+- Cảnh báo nếu G nằm ngoài khung làm việc hoặc góc bbox chưa khớp G.
+- **Nhóm hình**: bật chế độ **Chọn nhóm** ⇒ kéo khung tạo nhóm (mọi hình trong khung, kể cả đã gán kiểu); `Shift`+kéo cộng thêm; click 1 hình bật/tắt thành viên. **Viền vàng/tô cam chỉ vẽ khi `group_mode` bật** (`_draw_groups`, `refresh_colors`). Mỗi nhóm có offset riêng; **Căn nhóm vào G** dịch đúng nhóm đó (`Δ = G − góc_bbox nhóm`), các hình khác giữ nguyên, rồi **tự tắt chế độ Chọn nhóm + ẩn viền** (giữ offset). Toolpath dịch theo offset từng entity (`apply_entity_offsets`), header `.nc` ghi `(GROUPS n ...)`, nhóm lưu trong `.mrc` (`Project.groups`). **Explode** khi chọn cạnh / **xoá nét** cập nhật id trong nhóm (`replace_group_entity`, `remove_group_entities`) ⇒ cạnh tách giữ vị trí đã căn; mở DXF/xoay xoá nhóm. Nút **Bỏ chọn nhóm** xoá nhóm đang chọn và hoàn vị trí (xoá `Group` ⇒ offset theo nhóm mất, hình về vị trí gốc).
 
 ### 5.4 Sinh toolpath
 - Chia nhiều lượt theo Z: `-step_down, -2*step_down, ... , -total_depth` (lượt cuối đúng bằng độ sâu).

@@ -73,3 +73,13 @@ def test_project_from_old_dict_uses_defaults():
     assert restored.current_kind == "ON"
     assert restored.created_ids == []
     assert restored.show_toolpath is True
+
+
+def test_drill_peck_defaults_off_and_roundtrips():
+    assert Params().drill_peck is False
+    params = Params(drill_peck=True)
+    restored = Params.from_dict(params.to_dict())
+    assert restored.drill_peck is True
+    legacy = params.to_dict()
+    legacy.pop("drill_peck")
+    assert Params.from_dict(legacy).drill_peck is False

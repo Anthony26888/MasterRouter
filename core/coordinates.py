@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Sequence, Tuple
 
 from .gcode_parser import Move, parse_file
-from .geometry import entities_bbox
+from .geometry import bounding_box, entities_bbox
 from .machine_state import reset_home
 from .models import Entity, Point
 
@@ -77,11 +78,127 @@ def set_work_limits(limits: SoftLimits) -> None:
     _WORK = limits
 
 
+@dataclass(frozen=True)
+class Anchor:
+    """Điểm cố định trên eto và hướng góc bbox cần khớp vào điểm đó."""
+
+    x: float = -200.0
+    y: float = 0.0
+    corner: str = "BL"
+    visible: bool = True
+    snap_tol: float = 1.5
+    size_px: float = 10.0
+
+
+_DEFAULT_ANCHOR = Anchor()
+_ANCHOR = _DEFAULT_ANCHOR
+
+
+def get_anchor() -> Anchor:
+    """Trả cấu hình điểm cố định hiện tại."""
+    return _ANCHOR
+
+
+def set_anchor(
+    x: float, y: float, corner: str = "BL",
+    visible: bool = True, snap_tol: float = 1.5, size_px: float = 10.0,
+) -> None:
+    """Cập nhật điểm cố định dùng cho canvas/cảnh báo."""
+    global _ANCHOR
+    if corner not in ("BL", "BR", "TL", "TR"):
+        corner = "BL"
+    _ANCHOR = Anchor(
+        float(x), float(y), corner, bool(visible),
+        max(0.0, float(snap_tol)), max(3.0, float(size_px)),
+    )
+
+
 def reset_coordinates() -> None:
-    """Đưa HOME/khung về mặc định (hữu ích trong test)."""
-    global _WORK
+    """Đưa HOME/khung/điểm cố định về mặc định (hữu ích trong test)."""
+    global _WORK, _ANCHOR
     reset_home()
     _WORK = _DEFAULT_WORK
+    _ANCHOR = _DEFAULT_ANCHOR
+
+
+def bbox_corner(bbox: Tuple[float, float, float, float], corner: str) -> Point:
+    """Trả toạ độ góc ``BL|BR|TL|TR`` của bbox XY."""
+    x0, y0, x1, y1 = bbox
+    return {
+        "BL": (x0, y0),
+        "BR": (x1, y0),
+        "TL": (x0, y1),
+        "TR": (x1, y1),
+    }.get(corner, (x0, y0))
+
+
+def anchor_offset(
+    bbox: Tuple[float, float, float, float],
+    anchor: Point | None = None,
+    corner: str | None = None,
+) -> Tuple[float, float]:
+    """Offset để góc bbox đã chọn chạm đúng điểm cố định."""
+    cfg = get_anchor()
+    target = anchor or (cfg.x, cfg.y)
+    direction = corner or cfg.corner
+    cx, cy = bbox_corner(bbox, direction)
+    return target[0] - cx, target[1] - cy
+
+
+def anchor_snap(
+    bbox: Tuple[float, float, float, float],
+    offset: Tuple[float, float],
+    anchor: Point | None = None,
+    corner: str | None = None,
+    tol: float | None = None,
+) -> Tuple[Tuple[float, float], bool, float]:
+    """Hít offset về điểm neo khi góc bbox nằm trong ``tol``; trả (offset, snapped, dist)."""
+    cfg = get_anchor()
+    target = anchor or (cfg.x, cfg.y)
+    direction = corner or cfg.corner
+    limit = cfg.snap_tol if tol is None else max(0.0, float(tol))
+    cx, cy = bbox_corner(bbox, direction)
+    dx, dy = offset
+    distance = math.hypot(cx + dx - target[0], cy + dy - target[1])
+    if distance <= limit:
+        return (target[0] - cx, target[1] - cy), True, distance
+    return (dx, dy), False, distance
+
+
+def group_bbox(
+    entities: Sequence[Entity], ids: Iterable[int],
+) -> Tuple[float, float, float, float]:
+    """Bbox XY của riêng các entity thuộc nhóm (rỗng ⇒ (0,0,0,0))."""
+    wanted = {int(i) for i in ids}
+    points = [p for e in entities if e.id in wanted for p in e.points]
+    if not points:
+        return 0.0, 0.0, 0.0, 0.0
+    return bounding_box(points)
+
+
+def group_anchor_offset(
+    bbox: Tuple[float, float, float, float],
+    anchor: Point | None = None,
+    corner: str | None = None,
+) -> Tuple[float, float]:
+    """Offset để góc bbox của nhóm chạm đúng điểm cố định."""
+    return anchor_offset(bbox, anchor, corner)
+
+
+def anchor_legs(
+    anchor: Point | None = None,
+    corner: str | None = None,
+    leg_mm: float = 5.0,
+) -> Tuple[Tuple[Point, Point], Tuple[Point, Point]]:
+    """Hai cạnh góc vuông tại điểm neo, hướng vào phía đặt bbox bản vẽ."""
+    cfg = get_anchor()
+    x, y = anchor or (cfg.x, cfg.y)
+    direction = corner or cfg.corner
+    step = max(0.0, float(leg_mm))
+    sx = -1.0 if direction in ("BR", "TR") else 1.0
+    sy = -1.0 if direction in ("TL", "TR") else 1.0
+    return ((x, y), (x + sx * step, y)), ((x, y), (x, y + sy * step))
+
 
 
 HOME_X, HOME_Y, HOME_Z = (-200.0, 0.0, 28.0)

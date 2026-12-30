@@ -75,3 +75,101 @@
 2026-12-13 23:32:21,122 INFO creating ACAD_SCALELIST dictionary
 2026-12-13 23:32:21,122 INFO creating ACAD_TABLESTYLE dictionary
 2026-12-13 23:32:21,122 INFO creating ACAD_VISUALSTYLE dictionary
+2026-12-23 08:51:39,758 INFO creating ACAD_COLOR dictionary
+2026-12-23 08:51:39,759 INFO creating ACAD_GROUP dictionary
+2026-12-23 08:51:39,759 INFO creating ACAD_LAYOUT dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_MATERIAL dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_MLEADERSTYLE dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_MLINESTYLE dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_PLOTSETTINGS dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_SCALELIST dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-23 08:51:39,760 INFO creating ACAD_VISUALSTYLE dictionary
+2026-12-23 09:33:16,261 INFO creating ACAD_COLOR dictionary
+2026-12-23 09:33:16,261 INFO creating ACAD_GROUP dictionary
+2026-12-23 09:33:16,261 INFO creating ACAD_LAYOUT dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_MATERIAL dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_MLEADERSTYLE dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_MLINESTYLE dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_PLOTSETTINGS dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_SCALELIST dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-23 09:33:16,262 INFO creating ACAD_VISUALSTYLE dictionary
+2026-12-23 09:37:49,645 INFO creating ACAD_COLOR dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_GROUP dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_LAYOUT dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_MATERIAL dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_MLEADERSTYLE dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_MLINESTYLE dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_PLOTSETTINGS dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_SCALELIST dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-23 09:37:49,646 INFO creating ACAD_VISUALSTYLE dictionary
+2026-12-29 16:06:51,818 INFO DXF version upgrade to DXF R2000.
+2026-12-29 16:06:51,840 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-29 16:06:51,840 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-29 16:08:03,763 ERROR Không đọc được bản vẽ /Users/anthony/Downloads/STH cắt nắp nhôm.dwg
+Traceback (most recent call last):
+  File "/Users/anthony/Desktop/code/MasterRouter/ui/main_window.py", line 1163, in open_dxf
+    loaded = load_drawing(
+             ^^^^^^^^^^^^^
+  File "/Users/anthony/Desktop/code/MasterRouter/core/dxf_loader.py", line 45, in load_drawing
+    raise RuntimeError(
+RuntimeError: Chưa cài ODA File Converter. Hãy cài đặt ODA File Converter (miễn phí) hoặc lưu bản vẽ sang DXF rồi mở lại.
+2026-12-29 16:08:10,436 INFO DXF version upgrade to DXF R2000.
+2026-12-29 16:08:10,440 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-29 16:08:10,440 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 08:07:57,224 INFO DXF version upgrade to DXF R2000.
+2026-12-30 08:07:57,231 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 08:07:57,231 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 09:11:46,962 INFO DXF version upgrade to DXF R2000.
+2026-12-30 09:11:46,966 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 09:11:46,966 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 09:23:59,610 INFO DXF version upgrade to DXF R2000.
+2026-12-30 09:23:59,613 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 09:23:59,613 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 09:53:12,013 INFO DXF version upgrade to DXF R2000.
+2026-12-30 09:53:12,016 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 09:53:12,017 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 10:28:58,608 INFO DXF version upgrade to DXF R2000.
+2026-12-30 10:28:58,612 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 10:28:58,612 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:04:50,398 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:04:50,402 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:04:50,402 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:23:12,151 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:23:12,155 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:23:12,155 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:28:02,592 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:28:02,596 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:28:02,596 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:44:23,094 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:44:23,098 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:44:23,098 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:46:15,314 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:46:15,317 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:46:15,317 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:46:21,822 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:46:21,826 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:46:21,826 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 11:46:40,672 INFO DXF version upgrade to DXF R2000.
+2026-12-30 11:46:40,676 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 11:46:40,676 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 13:16:53,784 INFO DXF version upgrade to DXF R2000.
+2026-12-30 13:16:53,789 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 13:16:53,789 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 13:18:15,865 INFO DXF version upgrade to DXF R2000.
+2026-12-30 13:18:15,869 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 13:18:15,869 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 14:26:11,325 INFO DXF version upgrade to DXF R2000.
+2026-12-30 14:26:11,329 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 14:26:11,329 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 14:41:58,143 INFO DXF version upgrade to DXF R2000.
+2026-12-30 14:41:58,147 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 14:41:58,147 INFO creating ACAD_TABLESTYLE dictionary
+2026-12-30 15:14:05,817 INFO DXF version upgrade to DXF R2000.
+2026-12-30 15:14:05,821 INFO creating ACAD_PLOTSTYLENAME dictionary
+2026-12-30 15:14:05,821 INFO creating ACAD_TABLESTYLE dictionary

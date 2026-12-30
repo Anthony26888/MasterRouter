@@ -389,12 +389,71 @@ def _nearest_endpoint_distance(position: Point, ring: Sequence[Point]) -> float:
     return _distance_to_ring(position, ring)
 
 
+GAAP_CHAIN_TOL = 0.05
+
+
+def _is_open_cut(pass_: Pass) -> bool:
+    """Nét hở dạng ON/CUT có thể nối tiếp nhau (không arc, không pocket)."""
+    return (
+        not pass_.closed
+        and not pass_.arc
+        and pass_.kind in ("ON", "CUT")
+        and len(pass_.ring) >= 2
+    )
+
+
+def _chain_open_passes(
+    passes: List[Pass], start: Point, tol: float = GAAP_CHAIN_TOL,
+    split_first: bool = False,
+) -> List[Pass]:
+    """Nối các nét hở cùng group thành chuỗi liên tục để dao không nhấc.
+
+    Đi từ ``start``; mỗi bước chọn nét còn lại có đầu mút gần điểm kết thúc hiện
+    tại nhất (và ≤ ``tol``) rồi đảo nét nếu cần để đầu nối trùng đuôi. Nếu không
+    còn nét nào nối được trong ngưỡng, bắt đầu lại từ nét gần nhất.
+    """
+    remaining = list(passes)
+    chain: List[Pass] = []
+    position = start
+    while remaining:
+        def score(item: Pass):
+            return (
+                min(math.dist(position, item.ring[0]),
+                    math.dist(position, item.ring[-1])),
+                item.entity_id,
+            )
+
+        index = min(range(len(remaining)), key=lambda i: score(remaining[i]))
+        best = remaining[index]
+        entry = min(best.ring[0], best.ring[-1], key=lambda p: math.dist(position, p))
+        if math.dist(position, entry) > tol:
+            # Không nối được: chọn nét gần vị trí hiện tại nhất để bắt đầu lại.
+            index = min(
+                range(len(remaining)),
+                key=lambda i: _distance_to_ring(position, remaining[i].ring),
+            )
+            best = remaining[index]
+            entry = min(best.ring[0], best.ring[-1],
+                        key=lambda p: math.dist(position, p))
+        remaining.pop(index)
+        if split_first and not chain:
+            best.ring = _ring_starting_at(best.ring, start)
+        elif math.dist(entry, best.ring[0]) > 1e-9:
+            best.ring = list(reversed(best.ring))
+        chain.append(best)
+        position = best.ring[-1]
+    return chain
+
+
 def _order(passes: List[Pass], start_point: Point = (0.0, 0.0),
            split_first: bool = False) -> List[Pass]:
     """Nearest-neighbor toàn cục: luôn cắt nét gần dao nhất tiếp theo.
 
     Các vòng POCKET của cùng một entity được giữ liên tiếp để khoét từng vòng
     một cách tuần tự. Trên mỗi nét vẫn xoay/đảo để bắt đầu ở đầu gần nhất.
+    Các nét hở cùng group (ON/CUT) được nối thành một chuỗi liên tục sao cho
+    đầu nét sau trùng đuôi nét trước (trong ngưỡng ``GAAP_CHAIN_TOL``), tránh
+    phát sinh G0 giữa các cạnh của cùng hình.
     """
     groups_by_id: Dict[int, List[int]] = {}
     for index, pass_ in enumerate(passes):
@@ -418,6 +477,21 @@ def _order(passes: List[Pass], start_point: Point = (0.0, 0.0),
 
         chosen = min(items, key=score)
         items.remove(chosen)
+        open_chain = (
+            len(chosen) > 1
+            and all(_is_open_cut(passes[index]) for index in chosen)
+            and len({passes[index].group_id for index in chosen}) == 1
+            and passes[chosen[0]].group_id is not None
+        )
+        if open_chain:
+            chain = _chain_open_passes(
+                [passes[index] for index in chosen], position,
+                split_first=split_first and not ordered,
+            )
+            for pass_ in chain:
+                ordered.append(pass_)
+                position = pass_.ring[-1]
+            continue
         if not all(passes[index].kind == "POCKET" for index in chosen):
             chosen = sorted(
                 chosen,
@@ -481,6 +555,28 @@ def apply_offset(plan: ToolpathPlan, dx: float, dy: float) -> ToolpathPlan:
         pass_.ring = [(p[0] + dx, p[1] + dy) for p in source.ring]
         if source.center is not None:
             pass_.center = (source.center[0] + dx, source.center[1] + dy)
+        result.passes.append(pass_)
+    return result
+
+
+def apply_entity_offsets(
+    plan: ToolpathPlan, offsets: Dict[int, Tuple[float, float]] | None,
+) -> ToolpathPlan:
+    """Dịch từng pass theo offset riêng của entity (nhóm); không sửa plan gốc."""
+    if not offsets:
+        return plan
+    result = ToolpathPlan(warnings=list(plan.warnings))
+    for source in plan.passes:
+        pass_ = Pass(**source.__dict__)
+        offset = offsets.get(source.entity_id)
+        if offset is not None:
+            dx, dy = offset
+            if abs(dx) > 1e-12 or abs(dy) > 1e-12:
+                pass_.ring = [(p[0] + dx, p[1] + dy) for p in source.ring]
+                if source.center is not None:
+                    pass_.center = (
+                        source.center[0] + dx, source.center[1] + dy,
+                    )
         result.passes.append(pass_)
     return result
 

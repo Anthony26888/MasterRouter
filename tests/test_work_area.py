@@ -6,7 +6,12 @@ import tkinter as tk
 
 import pytest
 
-from core.coordinates import WORK_LIMITS, center_entities_in_work_area, work_area_bounds
+from core.coordinates import (
+    WORK_LIMITS,
+    center_entities_in_work_area,
+    get_anchor,
+    work_area_bounds,
+)
 from core.dxf_loader import load_drawing
 from core.geometry import entities_bbox
 from ui.canvas import DrawingCanvas
@@ -596,3 +601,347 @@ def test_start_point_marker_drag_is_realtime(canvas):
 
     c._on_release(SimpleNamespace(button=1))
     assert c._start_drag is False
+
+
+def test_canvas_anchor_marker_stays_small_on_zoom(canvas):
+    c, _ = canvas
+    from core.coordinates import set_anchor
+
+    original = get_anchor()
+    try:
+        set_anchor(-42.0, 8.0, "BL", visible=True, size_px=10.0)
+        c.figure.canvas.draw()
+        c.set_anchor()
+        assert len(c._anchor_lines) == 2
+        assert "G X-42 Y8" in c._anchor_label.get_text()
+        assert c._anchor_label.get_fontsize() <= 8
+
+        def leg_pixels():
+            h, v = c._anchor_lines
+            span_x = c.ax.get_xlim()[1] - c.ax.get_xlim()[0]
+            span_y = c.ax.get_ylim()[1] - c.ax.get_ylim()[0]
+            hx = abs(h.get_xdata()[1] - h.get_xdata()[0]) * c.ax.bbox.width / span_x
+            vy = abs(v.get_ydata()[1] - v.get_ydata()[0]) * c.ax.bbox.height / span_y
+            return hx, vy
+
+        hx, vy = leg_pixels()
+        assert hx == pytest.approx(10.0, rel=0.15)
+        assert vy == pytest.approx(10.0, rel=0.15)
+        c.zoom_out()
+        c.zoom_out()
+        hx2, vy2 = leg_pixels()
+        assert hx2 == pytest.approx(10.0, rel=0.15)
+        assert vy2 == pytest.approx(10.0, rel=0.15)
+    finally:
+        set_anchor(original.x, original.y, original.corner,
+                   original.visible, original.snap_tol, original.size_px)
+
+
+def test_canvas_drag_drawing_snap_emits_anchor_offset(canvas):
+    c, _ = canvas
+    from types import SimpleNamespace
+
+    from core.coordinates import set_anchor
+    from core.shapes import make_rectangle
+
+    original = get_anchor()
+    emitted = []
+    try:
+        set_anchor(-42.0, 8.0, "BL", visible=True, snap_tol=1.5)
+        c.set_entities([make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner")])
+        c.on_drag_drawing = lambda dx, dy: emitted.append((dx, dy))
+        c.set_drag_drawing_mode(True)
+        assert c.drag_drawing_mode is True
+
+        press = SimpleNamespace(inaxes=c.ax, button=1, xdata=0.0, ydata=0.0, x=100, y=100)
+        c._on_press(press)
+        motion = SimpleNamespace(inaxes=c.ax, xdata=-41.0, ydata=7.0, x=120, y=110)
+        c._on_motion(motion)
+        c._on_release(SimpleNamespace(button=1))
+        assert emitted and emitted[0] == pytest.approx((-42.0, 8.0))
+        assert c.display_offset == pytest.approx((-42.0, 8.0))
+    finally:
+        c.set_drag_drawing_mode(False)
+        set_anchor(original.x, original.y, original.corner,
+                   original.visible, original.snap_tol, original.size_px)
+
+
+def test_canvas_box_select_creates_group(canvas):
+    c, _ = canvas
+    from types import SimpleNamespace
+
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+        make_rectangle(2, (50.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+    ])
+    c.set_group_mode(True)
+    assert c.group_mode is True
+
+    press = SimpleNamespace(inaxes=c.ax, button=1, xdata=-5.0, ydata=-5.0,
+                            x=100, y=100, key="")
+    c._on_press(press)
+    motion = SimpleNamespace(inaxes=c.ax, xdata=30.0, ydata=20.0, x=200, y=200)
+    c._on_motion(motion)
+    release = SimpleNamespace(inaxes=c.ax, button=1, xdata=30.0, ydata=20.0,
+                               x=200, y=200, key="")
+    c._on_release(release)
+    assert len(c.groups) == 1
+    assert c.groups[0].ids == [1]
+    assert c.active_group == 0
+
+    # Shift + kéo thêm hình thứ hai vào cùng nhóm.
+    press2 = SimpleNamespace(inaxes=c.ax, button=1, xdata=45.0, ydata=-5.0,
+                             x=100, y=100, key="shift")
+    c._on_press(press2)
+    motion2 = SimpleNamespace(inaxes=c.ax, xdata=80.0, ydata=20.0, x=200, y=200)
+    c._on_motion(motion2)
+    release2 = SimpleNamespace(inaxes=c.ax, button=1, xdata=80.0, ydata=20.0,
+                               x=200, y=200, key="shift")
+    c._on_release(release2)
+    assert len(c.groups) == 1
+    assert sorted(c.groups[0].ids) == [1, 2]
+    c.set_group_mode(False)
+
+
+def test_canvas_group_offset_moves_only_group_entities(canvas):
+    c, _ = canvas
+    from core.models import Group
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+        make_rectangle(2, (50.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+    ])
+    c.set_groups([Group(ids=[1], offset_x=7.0, offset_y=-3.0)], active=0)
+    points1 = c._display_points(c.entities[0])
+    points2 = c._display_points(c.entities[1])
+    assert min(p[0] for p in points1) == pytest.approx(7.0)
+    assert min(p[1] for p in points1) == pytest.approx(-3.0)
+    assert min(p[0] for p in points2) == pytest.approx(50.0)
+    assert min(p[1] for p in points2) == pytest.approx(0.0)
+    assert c.group_offsets() == {1: (7.0, -3.0)}
+
+
+def test_canvas_clear_active_group_restores_positions(canvas):
+    c, _ = canvas
+    from core.models import Group
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+        make_rectangle(2, (50.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+    ])
+    c.set_groups([
+        Group(ids=[1], offset_x=0.0, offset_y=0.0),
+        Group(ids=[2], offset_x=7.0, offset_y=-3.0),
+    ], active=1)
+    assert c.active_group_obj() is not None
+    assert min(p[0] for p in c._display_points(c.entities[1])) == pytest.approx(57.0)
+
+    assert c.clear_active_group() is True
+    assert len(c.groups) == 1
+    assert c.groups[0].ids == [1]
+    # Nhóm bị xoá ⇒ hình về đúng vị trí gốc.
+    assert min(p[0] for p in c._display_points(c.entities[1])) == pytest.approx(50.0)
+    assert min(p[1] for p in c._display_points(c.entities[1])) == pytest.approx(0.0)
+
+    # Xoá nốt nhóm cuối ⇒ không còn nhóm nào.
+    assert c.clear_active_group() is True
+    assert c.groups == []
+    assert c.active_group == -1
+    assert c.clear_active_group() is False
+
+
+def _drag_shape(c, press, motion):
+    """Mô phỏng kéo 1 hình vẽ tay và trả về các nhãn mm đang hiển thị."""
+
+    class Press:
+        inaxes = c.ax
+        button = 1
+        xdata = press[0]
+        ydata = press[1]
+        x = 100
+        y = 100
+        key = ""
+
+    class Motion:
+        inaxes = c.ax
+        button = 1
+        xdata = motion[0]
+        ydata = motion[1]
+        x = 140
+        y = 100
+        key = ""
+
+    c._on_press(Press())
+    c._on_motion(Motion())
+    labels = [a.get_text() for a in c._guide_artists if hasattr(a, "get_text")]
+    c._restore_preview()
+    return labels
+
+
+def test_drag_shape_shows_gap_and_frame_together(canvas):
+    """Có nét lân cận: vẫn phải thấy khoảng cách tới cả 4 cạnh khung làm việc."""
+    c, _ = canvas
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 20.0, anchor_mode="corner"),
+        make_rectangle(2, (30.0, 0.0), 20.0, 20.0, anchor_mode="corner"),
+    ])
+    c.movable_ids = {1}
+    c.draw_only = True
+
+    labels = _drag_shape(c, (10.0, 0.0), (12.0, 0.0))
+    assert "8.0 mm" in labels          # khe hở tới nét lân cận
+    assert "202.0 mm" in labels        # tới cạnh khung bên trái
+    assert "22.0 mm" in labels         # tới cạnh khung dưới
+    assert "250.0 mm" in labels        # tới cạnh khung trên
+    assert "20.0 mm" in labels         # tới cạnh khung phải
+
+
+def test_drag_shape_shows_gap_to_every_neighbour(canvas):
+    """Nhiều nét liền kề: thấy khoảng cách tới tất cả, không bị gộp."""
+    c, _ = canvas
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 20.0, anchor_mode="corner"),
+        make_rectangle(2, (30.0, 0.0), 20.0, 20.0, anchor_mode="corner"),
+        make_rectangle(3, (60.0, 0.0), 20.0, 20.0, anchor_mode="corner"),
+    ])
+    c.movable_ids = {1}
+    c.draw_only = True
+
+    labels = _drag_shape(c, (10.0, 0.0), (12.0, 0.0))
+    # Nét gần nhất bên phải: mép phải ở x=22, mép trái nét kia ở x=30.
+    assert "8.0 mm" in labels
+    # Nét xa hơn nữa (mép trái ở x=60 ⇒ 38 mm) vẫn có **đường đứt**,
+    # chỉ không vẽ nhãn để tránh chồng chữ với nét gần hơn cùng hướng.
+    gaps = c._gap_guides(c._moving_polygons({1}, 2.0, 0.0))
+    assert len(gaps) >= 2
+    assert any(
+        abs(gap.distance - 38.0) < 0.05 and gap.direction == "right"
+        for gap in gaps
+    )
+
+
+def test_drag_shape_inside_hole_measures_wall(canvas):
+    """Hình nhỏ nằm trong lỗ: khoảng cách = bề dày tường thực."""
+    c, _ = canvas
+    from core.shapes import make_circle, make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (47.0, 27.0), 6.0, 6.0, anchor_mode="corner"),
+        make_circle(2, (50.0, 30.0), 24.0),
+    ])
+    c.movable_ids = {1}
+    c.draw_only = True
+
+    labels = _drag_shape(c, (47.0, 27.0), (49.0, 27.0))
+    # Lỗ R12, hình 6x6 đã kéo 2mm sang phải: tia đo từ trung điểm cạnh cho
+    # khe hở ~7mm (trái) và ~11mm (phải).
+    assert "7.0 mm" in labels
+    assert "11.0 mm" in labels
+    assert any(text.endswith("mm") for text in labels)
+
+
+def test_drag_shape_inside_shape_shows_four_sides(canvas):
+    """Hình vuông trong hình vuông: thấy khoảng cách tới cả 4 cạnh nét ngoài."""
+    c, _ = canvas
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(2, (0.0, 0.0), 100.0, 100.0, anchor_mode="corner"),
+        make_rectangle(1, (30.0, 30.0), 40.0, 40.0, anchor_mode="corner"),
+    ])
+    c.movable_ids = {1}
+    c.draw_only = True
+
+    labels = _drag_shape(c, (50.0, 30.0), (50.0, 30.0))
+    # 4 khe hở tới nét ngoài + 4 khoảng cách tới khung làm việc.
+    assert labels.count("30.0 mm") >= 4
+    assert any(text.endswith("mm") for text in labels)
+
+
+def test_drag_outer_shape_shows_inner_and_outer_labels(canvas):
+    """Kéo hình ngoài: có nhãn tới nét bên trong và tới nét bao ngoài."""
+    c, _ = canvas
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(3, (-40.0, -40.0), 180.0, 180.0, anchor_mode="corner"),
+        make_rectangle(2, (0.0, 0.0), 100.0, 100.0, anchor_mode="corner"),
+        make_rectangle(1, (30.0, 30.0), 40.0, 40.0, anchor_mode="corner"),
+    ])
+    c.movable_ids = {2}
+    c.draw_only = True
+    labels = _drag_shape(c, (0.0, 50.0), (0.0, 50.0))
+    # 30 mm: từ hình đang kéo tới nét trong (4 hướng).
+    assert labels.count("30.0 mm") >= 4
+    # 40 mm: từ hình đang kéo tới nét bao ngoài (4 hướng).
+    assert labels.count("40.0 mm") >= 4
+
+
+def test_group_overlay_only_in_group_mode(canvas):
+    """Viền vàng + tô cam chỉ hiện khi bật chế độ Chọn nhóm."""
+    c, _ = canvas
+    from core.models import Group
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+        make_rectangle(2, (50.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+    ])
+    c.set_groups([Group(ids=[1], offset_x=7.0, offset_y=-3.0)], active=0)
+    # Chế độ Chọn nhóm đang TẮT (mặc định) => không vẽ viền, không tô cam.
+    assert c._group_artists == []
+    colors = [tuple(round(v, 3) for v in color[:3])
+              for color in c.collection.get_colors()]
+    assert all(color != (0.961, 0.620, 0.043) for color in colors)
+
+    c.set_group_mode(True)
+    assert c._group_artists
+    colors = [tuple(round(v, 3) for v in color[:3])
+              for color in c.collection.get_colors()]
+    assert any(color == (0.961, 0.620, 0.043) for color in colors)
+
+    c.set_group_mode(False)
+    assert c._group_artists == []
+    # Offset nhóm vẫn giữ nguyên dù đã ẩn viền.
+    assert min(p[0] for p in c._display_points(c.entities[0])) == pytest.approx(7.0)
+
+
+def test_replace_group_entity_keeps_offset(canvas):
+    """Explode hình trong nhóm: cạnh mới thừa hưởng vị trí đã căn."""
+    c, _ = canvas
+    from core.geometry import explode_entity
+    from core.models import Group
+    from core.shapes import make_rectangle
+
+    rect = make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner")
+    c.set_entities([rect])
+    c.set_groups([Group(ids=[1], offset_x=-42.0, offset_y=8.0)], active=0)
+    segments = explode_entity(rect, 2)
+    c.replace_group_entity(1, [s.id for s in segments])
+    assert c.groups[0].ids == [2, 3, 4, 5]
+    for segment in segments:
+        points = c._display_points(segment)
+        assert min(p[0] for p in points) >= -42.0 - 1e-6
+        assert min(p[1] for p in points) >= 8.0 - 1e-6
+
+
+def test_remove_group_entities_drops_empty_group(canvas):
+    c, _ = canvas
+    from core.models import Group
+    from core.shapes import make_rectangle
+
+    c.set_entities([
+        make_rectangle(1, (0.0, 0.0), 20.0, 10.0, anchor_mode="corner"),
+    ])
+    c.set_groups([Group(ids=[1], offset_x=5.0, offset_y=0.0)], active=0)
+    c.remove_group_entities([1])
+    assert c.groups == []
+    assert c.active_group == -1
